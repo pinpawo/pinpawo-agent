@@ -14,7 +14,7 @@ import {
 } from '../../../messages';
 import { hasPendingWork } from '../../runSupervisor/state';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../../prompts/xml';
-import { isToolCallContentBlock } from '../../../../utils/messages';
+import { rewriteToolCalls } from '../../toolCallProtocol';
 import { invokeOrchestratorModel } from '../../modelInvocation';
 import { selectEntryAnswerMessages } from '../../messageViews';
 import { buildEntryAnswerSystemPrompt } from '../../prompts';
@@ -160,23 +160,6 @@ export function entryPlanMessage({ workQueue, workQueueRunId, runId }:
   });
 }
 
-/** Drop repeated calls everywhere the message lists them, keeping `kept`. */
-function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
-  const ids = new Set(kept.map((call) => call.id));
-  const isDropped = (block: unknown) => !ids.has((block as { id?: string }).id);
-  const rawCalls = message.additional_kwargs?.tool_calls;
-  return new AIMessage({
-    ...message,
-    content: Array.isArray(message.content)
-      ? message.content.filter((block) => !isToolCallContentBlock(block) || !isDropped(block))
-      : message.content,
-    additional_kwargs: Array.isArray(rawCalls)
-      ? { ...message.additional_kwargs, tool_calls: rawCalls.filter((call) => !isDropped(call)) }
-      : message.additional_kwargs,
-    tool_calls: kept,
-  });
-}
-
 function entryDecision(response: BaseMessage) {
   if (!AIMessage.isInstance(response)) {
     throw new Error('Entry Answer model must return an AIMessage.');
@@ -193,7 +176,8 @@ function entryDecision(response: BaseMessage) {
   if (!distinct.length && !response.text.trim()) {
     throw new Error('Entry Answer must reply or request routing.');
   }
-  return distinct.length === calls.length ? response : withoutRepeatedCalls(response, distinct);
+  if (distinct.length === calls.length) return response;
+  return rewriteToolCalls(response, new Map(calls.map(call => [call, distinct.includes(call) ? call : undefined])));
 }
 
 export function createEntryAnswerSubgraph(

@@ -102,6 +102,18 @@ function stopForContext(content: string) {
   )] } });
 }
 
+function enforceTextHandoff(response: AIMessage | Command, contextFinal?: HandoffNotice) {
+  if (AIMessage.isInstance(response)
+    && (response.tool_calls?.length || response.invalid_tool_calls?.length
+      || (Array.isArray(response.additional_kwargs.tool_calls) && response.additional_kwargs.tool_calls.length))) {
+    return markSubagentGuardStop(new AIMessage({
+      content: 'The final budgeted model call did not return a text handoff.',
+      usage_metadata: response.usage_metadata,
+    }), contextFinal ? 'subagent_context_limit_reached' : 'subagent_iteration_limit_reached');
+  }
+  return response;
+}
+
 function contextBudget(window: number | undefined, generationReserveTokens: number | undefined) {
   const reserve = generationReserveTokens !== undefined && Number.isFinite(generationReserveTokens)
     ? Math.max(0, Math.floor(generationReserveTokens)) : 0;
@@ -169,16 +181,8 @@ export function createSubagentBudgetMiddleware(options: BudgetOptions) {
     if (AIMessage.isInstance(response)) {
       emitRuntimeEventToStreamWriter({ event: 'on_runtime_event', name: SUBAGENT_GUARD_DECISION_EVENT, data: decision });
     }
-    if ((iteration === runLimit || contextFinal) && AIMessage.isInstance(response)
-      && (response.tool_calls?.length || response.invalid_tool_calls?.length
-        || (Array.isArray(response.additional_kwargs.tool_calls) && response.additional_kwargs.tool_calls.length))) {
-      // Enforce locally even if a provider or caller middleware ignores none.
-      return markSubagentGuardStop(new AIMessage({
-        content: 'The final budgeted model call did not return a text handoff.',
-        usage_metadata: response.usage_metadata,
-      }), contextFinal ? 'subagent_context_limit_reached' : 'subagent_iteration_limit_reached');
-    }
-    return response;
+    // Caller middleware can bypass the model or replace its response.
+    return iteration === runLimit || contextFinal ? enforceTextHandoff(response, contextFinal) : response;
   };
   const handoff = createMiddleware({
     name: 'SubagentBudgetHandoff', stateSchema: limiter.stateSchema,
@@ -188,7 +192,7 @@ export function createSubagentBudgetMiddleware(options: BudgetOptions) {
       },
       canJumpTo: ['model'],
     },
-    wrapModelCall: (request, handler) => {
+    wrapModelCall: async (request, handler) => {
       const iteration = request.state.runModelCallCount + 1;
       const remainingModelCalls = runLimit === undefined ? undefined : runLimit - request.state.runModelCallCount;
       const estimatedInputTokens = triggerTokens === undefined ? undefined
@@ -212,8 +216,10 @@ export function createSubagentBudgetMiddleware(options: BudgetOptions) {
         // Persist before the real call, without executing the synthetic tool.
         return new Command({ update: { messages: notification(invocationId, data) } });
       }
-      // Keep the tool definitions and system prefix stable for both reasons.
-      return handler(contextFinal || remainingModelCalls === 1 ? { ...request, toolChoice: 'none' } : request);
+      if (!contextFinal && remainingModelCalls !== 1) return handler(request);
+      // Stop forbidden calls before other middleware processes the model response.
+      const response = await handler({ ...request, toolChoice: 'none' });
+      return enforceTextHandoff(response, contextFinal);
     },
   });
   return { guard: limiter, counter, handoff };

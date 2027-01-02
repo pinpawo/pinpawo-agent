@@ -204,6 +204,33 @@ async function run(responses: ConstructorParameters<typeof RecoveryModel>[0], ex
   return { supervisor, executor, output };
 }
 
+test('identical delegations sharing a call ID in one response hand off exactly once', async () => {
+  const { output, executor } = await run([
+    createPair(),
+    messages => {
+      const [first] = pair(messages).tool_calls!;
+      return new AIMessage({ content: '', tool_calls: [first, { ...first, args: { ...first.args } }] });
+    },
+    new AIMessage('Done.'),
+  ], new RecoveryModel([new AIMessage('Verified.')]));
+  assert.equal(executor.inputs.length, 1);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(({ call }) => call.id), ['call-0']);
+});
+
+test('one call ID for different items blocks the whole batch before any handoff', async () => {
+  const executor = new RecoveryModel([]);
+  await assert.rejects(run([
+    call('update_plan', {
+      add: [task, { ...task, objective: 'Inspect tests.' }, { ...task, objective: 'Inspect docs.' }],
+    }, 'create'),
+    messages => {
+      const [first, second, third] = pair(messages).tool_calls!;
+      return new AIMessage({ content: '', tool_calls: [first, second, { ...third, id: second.id }] });
+    },
+  ], executor), { name: 'ToolCallProtocolError' });
+  assert.equal(executor.inputs.length, 0);
+});
+
 for (const [name, args] of [
   ['delegate_capability', {}],
   ['delegate_capability', { item: 'unknown' }],

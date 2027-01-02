@@ -154,12 +154,19 @@ export class ReasoningPassbackCompletions extends ChatOpenAICompletions {
     return super._generate(messages, withSource(options, { messages }), runManager);
   }
 
-  override _streamResponseChunks(
+  override async *_streamResponseChunks(
     messages: BaseMessage[],
     options: CallOptions,
     runManager?: CallbackManagerForLLMRun,
   ): AsyncGenerator<ChatGenerationChunk> {
-    return super._streamResponseChunks(messages, withSource(options, { messages }), runManager);
+    for await (const chunk of super._streamResponseChunks(messages, withSource(options, { messages }), runManager)) {
+      // Core 1.5.1's graph streaming path concatenates chunks without copying
+      // generationInfo to the message. Remove once it retains finish_reason.
+      const reason = chunk.generationInfo?.finish_reason;
+      const metadata: Record<string, unknown> = chunk.message.response_metadata;
+      if (typeof reason === 'string' && reason) metadata.finish_reason ??= reason;
+      yield chunk;
+    }
   }
 
   override async *_streamChatModelEvents(

@@ -4,10 +4,12 @@ import { ChatOpenAI } from '@langchain/openai';
 import { ChatModelStream } from '@langchain/core/language_models/stream';
 import type { ChatModelStreamEvent } from '@langchain/core/language_models/event';
 import { AIMessage, HumanMessage, ToolMessage, mapStoredMessagesToChatMessages, type BaseMessage } from '@langchain/core/messages';
+import { END, MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { readMessageTokenUsage } from '../../../../packages/pet-agent/src/agent/tokenUsage';
 import { buildModel } from './agentModels';
 import {
   buildCompletionsMessagesWithReasoning,
+  createReasoningPassbackChatOpenAI,
   normalizeCompletionsCacheUsage,
   type ReasoningPassbackCompletions,
 } from './reasoningPassback';
@@ -18,7 +20,13 @@ function fakeProvider(requests: RequestBody[], {
   separateUsageChunk = false,
   reasoningContent = 'need the weather',
   prefixEmptyReasoning = false,
-}: { separateUsageChunk?: boolean; reasoningContent?: string | null; prefixEmptyReasoning?: boolean } = {}): typeof fetch {
+  finishReason = 'tool_calls',
+}: {
+  separateUsageChunk?: boolean;
+  reasoningContent?: string | null;
+  prefixEmptyReasoning?: boolean;
+  finishReason?: string | null;
+} = {}): typeof fetch {
   return async (_url, init) => {
     const body: RequestBody = JSON.parse(String(init?.body));
     requests.push(body);
@@ -29,7 +37,7 @@ function fakeProvider(requests: RequestBody[], {
     };
     if (body.stream) {
       const chunk = { id: 'r1', object: 'chat.completion.chunk', created: 0, model: 'deepseek-v4-pro',
-        choices: [{ index: 0, delta, finish_reason: 'tool_calls' as string | null }], usage };
+        choices: [{ index: 0, delta, finish_reason: finishReason }], usage };
       const chunks: Array<Omit<typeof chunk, 'usage'> & { usage: typeof usage | null }> = separateUsageChunk
         ? [{ ...chunk, usage: null }, { ...chunk, choices: [] }]
         : [chunk];
@@ -46,7 +54,7 @@ function fakeProvider(requests: RequestBody[], {
     return Response.json({
       id: 'r1', object: 'chat.completion', created: 0, model: 'deepseek-v4-pro', usage,
       choices: [{ index: 0, message: { ...message, tool_calls: tool_calls.map(({ index: _i, ...call }) => call) },
-        finish_reason: 'tool_calls' }],
+        finish_reason: finishReason }],
     });
   };
 }
@@ -202,6 +210,34 @@ for (const mode of ['invoke', 'stream', 'v3'] as const) {
     });
   }
 }
+
+test('graph message streaming preserves the provider finish reason through a trailing usage chunk', async () => {
+  for (const finishReason of ['stop', 'length', 'tool_calls', null]) {
+    const requests: RequestBody[] = [];
+    const model = createReasoningPassbackChatOpenAI({
+      apiKey: 'test-key', model: 'deepseek-v4-pro', maxRetries: 0, streaming: true,
+      configuration: {
+        baseURL: 'https://provider.example.test/v1',
+        fetch: fakeProvider(requests, { finishReason, separateUsageChunk: true }),
+      },
+    }).bindTools([{ type: 'function', function: {
+      name: 'weather', description: 'Get weather', parameters: { type: 'object', properties: {} },
+    } }]);
+    const graph = new StateGraph(MessagesAnnotation)
+      .addNode('model', async (state, config) => {
+        const reply = await model.invoke(state.messages, config);
+        assert.equal(reply.response_metadata.finish_reason, finishReason ?? undefined);
+        assert.equal(reply.usage_metadata?.total_tokens, 120);
+        return { messages: [reply] };
+      })
+      .addEdge(START, 'model')
+      .addEdge('model', END)
+      .compile();
+    const stream = await graph.stream({ messages: [new HumanMessage('weather?')] }, { streamMode: 'messages' });
+    for await (const _ of stream) { /* drain stream */ }
+    assert.deepEqual(requests.map(request => request.stream), [true]);
+  }
+});
 
 test('official legacy stream retains cache hits from a separate terminal usage chunk', async () => {
   const requests: RequestBody[] = [];

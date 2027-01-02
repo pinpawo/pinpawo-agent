@@ -36,16 +36,18 @@
 
 ## 提交、执行与恢复
 
+Supervisor 使用 LangChain 的 `createAgent` 执行工具。[模型调用层](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)保留模型返回的有效工具调用 ID，允许新决策复用过去的 ID。[单批校验](../../../packages/pet-agent/src/agent/orchestrator/toolCallProtocol.ts)在同一条回复中补齐缺号、合并同号同参的重复调用，并拒绝同号对应不同工具或参数的冲突。
+
 Supervisor 自行判断哪些工作独立、哪些需要等待上游结果或避免资源冲突。可以逐项委派，也可以在一条模型回复中多次调用 `delegate_capability`。[控制中间件](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/controlMiddleware.ts)在执行前校验整批的参数、待办 ID、能力与剩余预算。重复选择同一待办、混合查询和派工、将更新与其他操作同发时，整批均未执行，模型收到纠错反馈。只读查询仍可同批，一次 `update_plan` 仍可提交多项修改。
 
 1. [交接工具](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/tools/delegateCapabilityTool.ts)通过一次 `Command.PARENT` 将原生调用、当前清单和披露状态交给 Root。单次派工直接携带 `runPendingDelegation`。多次派工从同一清单快照按 ID 选择工作项，每个 LangGraph `Send` 分支各自携带 `runId`、`toolCallId`、`item` 和 `briefing`。Supervisor 正常答复时也提交清单。
-2. 各分支共享派发前的历史，使用同一个 [capability 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)。Root 核对请求来源、轮次、调用 ID、工作项 ID 和 briefing，按执行时的能力目录与授权执行。[委派 ID](../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff.ts)由轮次、派发前已有的执行计数和调用 ID 共同确定。审批恢复沿用原 ID，旧派发退出主会话后复用调用 ID 也能区分新旧委派。同一等待点的待审操作合并为一个表单。整表校验后按原生中断 ID 一次恢复，批准项独立执行，同一授权版本的新增授权在返回时合并。拒绝或新指引只回到对应工具调用。Worker 可以在剩余预算内报告已有成果，沿原委派工具返回给 Supervisor。
-3. 结果按同一个调用 ID 配对，交接字段在结算时清空。回执记录实际工作项、执行身份、具体任务、briefing 与交付。能力已不可用时，Root 给出配对错误和工作项 ID。模型根据可用信息决定如何继续。重试可沿用工作项 ID，每次真实委派使用新的执行身份。
+2. 单次派工直达 Root 的 [`capability` 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)，并行时各个 `Send` 分支共享派发前的历史，进入同一节点。节点核对原生请求的来源、轮次、调用 ID、工作项 ID 和 briefing，按执行时的能力目录与授权[直接执行已选工单](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWork.ts)。Root 无需再次调用 `delegate_capability`。[委派 ID](../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff.ts)由轮次、派发前已有的执行计数和调用 ID 共同确定。审批恢复沿用原 ID，旧派发退出主会话后复用调用 ID 也能区分新旧委派。同一等待点的待审操作合并为一个表单。整表校验后按原生中断 ID 一次恢复，批准项独立执行，同一授权版本的新增授权在返回时合并。拒绝或新指引只回到对应工具调用。Worker 可以在剩余预算内报告已有成果，由 Root 将回执交给 Supervisor。
+3. [Root 读取委派历史](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)时，只将请求与紧随其后的主线回执配对，并核对轮次、工具名和原始调用 ID。同一轮重试时，未完成的请求不会借用之前的同号回执。交接字段在结算时清空。回执记录实际工作项、执行身份、具体任务、briefing 与交付。能力已不可用时，Root 给出配对错误和工作项 ID。模型根据可用信息决定如何继续。重试可沿用工作项 ID，每次真实委派使用新的执行身份。
 4. 运行预算耗尽时，Supervisor 仍可阅读最后的回执、更新进度并答复用户，新的派工会被拒绝。Supervisor 自己的工具循环达到上限时，保留已成功的清单修改。下一轮可以继续当前工作。
 
 ### 中断时的分支交付
 
-[并行派发](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts)为每个分支写入一对请求和真实回执。两条消息保留原始工具调用 ID 以便配对。请求消息 ID 由轮次和调用 ID 确定。执行回执保留构造时的消息 ID，缺少 ID 的回执才按轮次和 LangGraph 的 `executionInfo.taskId` 补齐。每一对都可以独立进入上下文，不必为未结束的分支补写结果。执行预算按派发项数计算，所有分支汇合后只触发一次 Supervisor 回程。
+[并行派发](../../../packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts)为每个分支写入一对请求和真实回执。两条消息保留原始工具调用 ID。分支请求的 `message.id` 由本次委派的 `delegationId` 派生。中断恢复沿用同一消息 ID，后续批次复用调用号时仍会追加新请求。执行回执保留构造时的消息 ID，缺少 ID 的回执才按轮次和 LangGraph 的 `executionInfo.taskId` 补齐。每一对都可以独立进入上下文，不必为未结束的分支补写结果。执行预算按派发项数计算，所有分支汇合后只触发一次 Supervisor 回程。
 
 [Root 图入口](../../../packages/pet-agent/src/agent/orchestrator/runtime/graph.ts)使用 [LangGraph 的公开状态快照](https://docs.langchain.com/oss/javascript/langgraph/checkpointers)。分支尚未全部汇合时，`getState().values.messages` 已可包含完成分支的交付。交付和审批分别处理。
 
@@ -71,7 +73,7 @@ Worker 按原顺序看到所有保留的目标。每条都标明来源为 Entry 
 Host 为 Root 会话提供 LangGraph checkpointer 和线程 ID，具体 saver 由 Host 选择。
 仓库里的测试和评测可以用 `MemorySaver` 创建独立会话。独立的 Subagent 可直接运行一次。
 
-同一会话线程中，[具名任务](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)按工单 ID、能力、工作目录和 Toolkit 授权版本隔离子图。Supervisor 再次委派同一范围内的工单时，新的 Worker 可读取该子图保留的私有消息和摘要。即使使用同一能力，不同工单也不共享这些记录。
+同一会话线程中，[`selectWorkerTask`](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWork.ts)按工单 ID、能力、工作目录和 Toolkit 授权版本确定 Worker 任务名，并保存审批范围。Root 在恢复时核对审批范围，再由 `task(selected.name)` 执行 Worker。Supervisor 再次委派同一范围内的工单时，新的 Worker 可读取该子图保留的私有消息和摘要。即使使用同一能力，不同工单也不共享这些记录。
 
 每次委派都有独立的 `delegationId`。[Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts) 用 `getState` 读取该子图的最新检查点。每次新委派只准备一次消息视图、[Toolkit 执行状态](../toolkits/execution-state.md)和模型调用计数。
 
@@ -140,7 +142,8 @@ Supervisor 工作历史只保留查询的简短回执。已发布的记录随 Ro
 [查询器](../../../packages/pet-agent/src/agent/messages/query.ts)管理消息归属和时序。
 [角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)统一选择 Root 历史，跳过摘要已覆盖的主线原件。[Entry](../../../packages/pet-agent/src/agent/orchestrator/messageViews/entryAnswer.ts) 读取主会话视图和本轮路由，将历史派发与结果呈现为[只读执行数据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/executionHistory.ts)，保留本轮原生纠错反馈。
 
-[Entry 路由节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)在写入调用和回执时就记录同一 lane 和 runId。
+[Entry 路由节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts)只执行本轮最新决策中的唯一调用，通过原生 `tool.invoke` 校验参数并触发工具事件。请求和回执使用相同的 lane、runId 和工具调用 ID。重试和跨轮调用可以复用历史回执中的 ID。
+新回复的 `message.id` 若与已保存的消息冲突，[模型调用层](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)为新消息分配独立的消息 ID，避免覆盖旧消息。此处理保留工具调用 ID。
 已绑定的路由工具报错后，Entry 若直接回答，Root 保留失败对，主会话只展示用户请求和回复。
 重试后成功交接时，Root 只接收成功的路由对。未绑定工具的纠错反馈只用于当次重试。
 
@@ -157,7 +160,9 @@ Supervisor 分为[入口](../../../packages/pet-agent/src/agent/orchestrator/mes
 
 [Supervisor 节点](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/runSupervisor.ts)在 `workQueueRunId` 等于本轮 `runId` 时使用边界视图。该视图检查[本轮最后一条 `entry_routing` 消息](../../../packages/pet-agent/src/agent/messages/query.ts)。只有该消息是 `continue` 的成功回执时，才从 Root 的[原始执行记录](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)中按 [WorkQueue 已分配的工单 ID](../../../packages/pet-agent/src/agent/workQueue/queue.ts)选取轮次。工单 ID 必须与清单前缀匹配，序号也须在已分配范围内。
 
-因此，已完成、执行后取消或临时插入的工单即使已退出清单，或主线执行对已被摘要覆盖，仍能选中其执行轮次。未执行的工单不会增加轮次。选中后按整轮读取 Evidence，主线只回放仍可见的原生调用对。旧清单控制步骤和已被摘要覆盖的调用对不会重新进入上下文，隐藏的工具调用仍占用其 ID。直读历史不恢复工单，也不重发附件。
+因此，已完成、执行后取消或临时插入的工单即使已退出清单，或主线执行对已被摘要覆盖，仍能选中其执行轮次。未执行的工单不会增加轮次。选中后按整轮读取 Evidence，主线只回放仍可见的原生调用对。旧清单控制步骤和已被摘要覆盖的调用对不会重新进入上下文。直读历史不恢复工单，也不重发附件。
+
+Supervisor 的新消息会写回 Root。[消息 ID 检查](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)覆盖当前子图和完整 Root 历史，包括模型看不到的 Entry 路由和已被摘要覆盖的原件。若 `message.id` 与已有消息相同，只为新消息分配独立的消息 ID，保留原有 `tool_call_id`。
 
 两阶段都按 `directReadRunIds` [直接读取证据](../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEvidence.ts)。同一会话、能力仍可用的 `evidence` 消息按原顺序全文进入模型输入，无需再逐条匹配清单或主线回执。Supervisor 不另做预览或移除整批证据。多次委派的全文叠加后仍可能超出共享输入窗口。
 

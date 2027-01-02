@@ -8,7 +8,7 @@ import type { ChatModelStreamEvent } from '@langchain/core/language_models/event
 import { z } from 'zod';
 import { StateGraph, MessagesAnnotation, START, END } from '@langchain/langgraph';
 import { buildHostModels } from '../../../../services/host/src/agent/agentModels.ts';
-import { assignToolCallIds } from '../../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts';
+import { prepareModelResponse } from '../../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts';
 
 const lookup = tool(async () => 'found', {
   name: 'lookup', description: 'Look up a query', schema: z.object({ query: z.string() }),
@@ -54,7 +54,7 @@ for (const outputVersion of ['v0', 'v1'] as const) {
     const human = new HumanMessage('Find test');
     const response = await bound.invoke([human], { outputVersion });
     assert.equal(response.tool_calls?.[0]?.id, 'toolu_reused');
-    const repaired = assignToolCallIds(response, [response]);
+    const repaired = prepareModelResponse(response, [response]);
     repairedId = repaired.tool_calls?.[0]?.id ?? '';
     assert.ok(repairedId);
     assert.notEqual(repairedId, 'toolu_reused');
@@ -155,7 +155,7 @@ for (const mode of ['model', 'graph'] as const) {
         { type: 'non_standard', value: { type: 'redacted_thinking', data: 'mock-redacted' } },
         { type: 'tool_call', id: 'toolu_reused', name: 'lookup', args: { query: 'test' } },
       ]);
-      const repaired = assignToolCallIds(response, [response]);
+      const repaired = prepareModelResponse(response, [response]);
       repairedId = repaired.tool_calls?.[0]?.id ?? '';
       assert.ok(repairedId);
       assert.notEqual(repairedId, 'toolu_reused');

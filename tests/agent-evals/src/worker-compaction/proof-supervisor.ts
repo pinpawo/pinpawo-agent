@@ -91,8 +91,8 @@ export async function followDelivery(model: BaseChatModel, records: Recorded[], 
     capabilityDisclosure: { registryDigest: catalog.registryDigest, disclosedCapabilityNames },
   }, { signal: AbortSignal.timeout(180_000) }).catch(error => {
     // Keep a malformed model decision in the denominator. Do not resample it.
-    if (replay.malformed && error instanceof Error &&
-        error.message === 'Supervisor must reply or explicitly request execution.') return null;
+    if (replay.malformed && error instanceof Error && (error.name === 'ToolCallProtocolError' ||
+        error.message === 'Supervisor must reply or explicitly request execution.')) return null;
     throw error;
   });
   const binding = { tools: replay.tools, historyAvailable: replay.historyTools.length > 0, historyTools: replay.historyTools };

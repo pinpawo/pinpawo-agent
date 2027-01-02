@@ -115,6 +115,33 @@ function fixture(batches: ToolCall[][], options: {
   return { start, pending, resume, effects, inputs, results, grants, events };
 }
 
+test('same-batch recovery runs once before review and pairs approved and declined receipts', async () => {
+  const run = fixture([[write('same', 'one'), write('same', 'one'), write('   ', 'two')]]);
+  await run.start();
+  const pending = await run.pending();
+  assert.equal(pending?.payload.reviews.length, 2);
+  assert.deepEqual(run.effects, []);
+  await run.resume('approve', 'reject');
+  assert.deepEqual(run.effects, [write('same', 'one').args.url]);
+  const next = run.inputs[1];
+  const calls = next.find(m => AIMessage.isInstance(m) && m.tool_calls?.some(c => c.name === 'record')) as AIMessage;
+  const [a, b] = calls.tool_calls!;
+  assert.equal(a.id, 'same');
+  assert.ok(b.id?.trim() && b.id !== a.id);
+  const receipts = next.filter(ToolMessage.isInstance);
+  assert.equal(receipts.find(m => m.tool_call_id === a.id)?.status, 'success');
+  assert.equal(receipts.find(m => m.tool_call_id === b.id)?.status, 'error');
+  assert.equal(await run.pending(), null);
+});
+
+test('conflicting call IDs stop a mixed batch before review or exempt tool execution', async () => {
+  const run = fixture([[observe, write('same', 'one'), write('same', 'two')]]);
+  await assert.rejects(run.start(), { name: 'ToolCallProtocolError' });
+  assert.equal(await run.pending(), null);
+  assert.deepEqual(run.effects, []);
+  assert.equal(run.inputs.length, 1);
+});
+
 test('one Worker executes each approved and exempt call once and feeds every decision to its next model call', async () => {
   const accepted = write('accept', 'approved');
   const declined = write('reject', 'declined');

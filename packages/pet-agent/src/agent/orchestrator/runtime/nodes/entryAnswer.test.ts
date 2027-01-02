@@ -588,14 +588,29 @@ for (const name of ['continue', 'plan_request', 'delegate_once']) {
   });
 }
 
-test('Entry can retry several bound routes and publish only the successful handoff', async () => {
+test('Entry retries bound routes with the provider IDs and publishes only the successful handoff', async () => {
   const objective = 'Check the fixture.';
+  const route = { name: 'delegate_once', id: 'same', args: { objective } };
+  const response = new AIMessage({
+    id: 'row', content: [{ type: 'tool_call', ...route }], tool_calls: [route],
+    response_metadata: { output_version: 'v1' },
+  });
   const { graph, seen, requests } = routingScript([
-    new AIMessage({ content: '', tool_calls: [{ name: 'continue', id: 'same', args: {} }] }),
-    new AIMessage({ content: '', tool_calls: [{ name: 'delegate_once', id: 'same', args: {} }] }),
-    new AIMessage({ content: '', tool_calls: [{ name: 'delegate_once', id: 'same', args: { objective } }] }),
+    new AIMessage({ id: 'row', content: '', tool_calls: [{ name: 'continue', id: 'same', args: {} }] }),
+    new AIMessage({ id: 'row', content: '', tool_calls: [{ name: 'delegate_once', id: 'same', args: {} }] }),
+    response,
   ]);
-  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(objective)]), invokeConfig());
+  const starts: Array<[string | undefined, string | undefined]> = [];
+  const output = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(objective)]), {
+    ...invokeConfig(),
+    callbacks: [{
+      handleToolStart(_tool, _input, _runId, _parent, _tags, _metadata, name, callId) {
+        starts.push([name, callId]);
+      },
+    }],
+  });
+  // Native validation rejects the missing objective before tool start.
+  assert.deepEqual(starts, [['continue', 'same'], ['delegate_once', 'same']]);
   assert.deepEqual(requests, [objective]);
   const errors = seen[2].filter(ToolMessage.isInstance);
   assert.deepEqual(errors.map(m => m.name), ['continue', 'delegate_once']);
@@ -607,8 +622,75 @@ test('Entry can retry several bound routes and publish only the successful hando
   assert.ok(AIMessage.isInstance(call) && ToolMessage.isInstance(receipt));
   assert.equal(receipt.name, 'delegate_once');
   assert.notEqual(receipt.status, 'error');
-  assert.equal(receipt.tool_call_id, call.tool_calls?.[0].id);
-  assert.equal(new Set([...errors, receipt].map(m => m.tool_call_id)).size, 3);
+  assert.equal(response.id, 'row');
+  assert.notEqual(call.id, response.id);
+  assert.deepEqual(call.content, [{ type: 'tool_call', ...route }]);
+  const attempts = [...seen[2].filter(isEntryRoutingMessage), call, receipt];
+  assert.equal(new Set(attempts.map(m => m.id)).size, 6);
+  for (let i = 0; i < attempts.length; i += 2) {
+    const request = attempts[i], result = attempts[i + 1];
+    assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(result));
+    assert.equal(request.tool_calls?.[0].id, 'same');
+    assert.equal(result.tool_call_id, 'same');
+    assert.equal(result.name, request.tool_calls?.[0].name);
+  }
+});
+
+test('empty message IDs keep the failed Entry route paired and the reply last on reload', async () => {
+  const route = new AIMessage({ id: '', content: '', tool_calls: [{ name: 'continue', id: 'same', args: {} }] });
+  const reply = new AIMessage({ id: '', content: 'No work pending.' });
+  const { graph, seen, requests } = routingScript([route, reply]);
+  const config = invokeConfig();
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Resume.')]), config);
+  const messages: BaseMessage[] = (await graph.getState(config)).values.messages;
+  const [request, receipt, answer] = messages.slice(-3);
+  assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(receipt) && AIMessage.isInstance(answer));
+  assert.equal(request.tool_calls?.[0].id, 'same');
+  assert.equal(receipt.tool_call_id, 'same');
+  assert.equal(receipt.status, 'error');
+  assert.equal(answer.text, reply.text);
+  assert.ok(request.id && answer.id && request.id !== answer.id);
+  assert.equal(route.id, '');
+  assert.equal(reply.id, '');
+  assert.equal(seen.length, 2);
+  assert.deepEqual(requests, []);
+});
+
+test('cancelling an Entry tool at start does not retry the model or hand off', async () => {
+  const controller = new AbortController();
+  const { graph, seen, requests } = routingScript([new AIMessage({
+    content: '', tool_calls: [{ name: 'delegate_once', id: 'once', args: { objective: 'Check the fixture.' } }],
+  })]);
+  await assert.rejects(graph.invoke(buildOrchestratorRunInput([new HumanMessage('Check.')]), {
+    ...invokeConfig(), signal: controller.signal,
+    callbacks: [{ handleToolStart() { controller.abort(new Error('Entry cancelled')); } }],
+  }), () => controller.signal.aborted);
+  assert.equal(seen.length, 1);
+  assert.deepEqual(requests, []);
+});
+
+test('a direct Entry reply cannot replace a hidden route on reload or trigger its execution again', async () => {
+  const objective = 'Check the fixture.';
+  const reply = new AIMessage({ id: 'reused-row', content: 'Already checked.' });
+  const { graph, seen, requests } = routingScript([
+    new AIMessage({ id: reply.id, content: '', tool_calls: [{ name: 'delegate_once', id: 'once', args: { objective } }] }),
+    reply,
+  ]);
+  const config = invokeConfig();
+  const first = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(objective)]), config);
+  const second = await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Was it checked?')]), config);
+  assert.ok(!seen[1].some(isEntryRoutingMessage));
+  assert.equal(second.messages.at(-1)?.text, reply.text);
+  assert.notEqual(second.messages.at(-1)?.id, 'reused-row');
+  assert.equal(reply.id, 'reused-row');
+  await graph.invoke(null, config);
+  const saved: BaseMessage[] = (await graph.getState(config)).values.messages.filter(isEntryRoutingMessage);
+  assert.deepEqual(saved.map(m => m.id), first.messages.filter(isEntryRoutingMessage).map(m => m.id));
+  assert.ok(AIMessage.isInstance(saved[0]) && ToolMessage.isInstance(saved[1]));
+  assert.equal(saved[0].tool_calls?.[0].id, 'once');
+  assert.equal(saved[1].tool_call_id, 'once');
+  assert.equal(seen.length, 2);
+  assert.deepEqual(requests, [objective]);
 });
 
 test('Entry answers an unbound call locally and hands off only the corrected streamed route', async () => {
@@ -641,7 +723,8 @@ test('Entry answers an unbound call locally and hands off only the corrected str
   const [route, receipt] = output.messages.filter(isEntryRoutingMessage);
   assert.ok(AIMessage.isInstance(route) && ToolMessage.isInstance(receipt));
   assert.equal(receipt.name, 'delegate_once');
-  assert.notEqual(receipt.tool_call_id, feedback.tool_call_id);
+  assert.equal(receipt.tool_call_id, 'reused');
+  assert.equal(receipt.tool_call_id, feedback.tool_call_id);
   assert.equal(route.tool_calls?.[0].id, receipt.tool_call_id);
   assert.equal(route.additional_kwargs.tool_calls?.[0].id, receipt.tool_call_id);
   assert.ok(Array.isArray(route.content));
@@ -685,7 +768,7 @@ test('Entry keeps a historical lookup error as data and the live correction as a
   assert.ok(AIMessage.isInstance(retry) && ToolMessage.isInstance(feedback));
   assert.equal(retry.tool_calls?.[0].name, call.name);
   assert.equal(retry.tool_calls?.[0].id, feedback.tool_call_id);
-  assert.notEqual(feedback.tool_call_id, call.id);
+  assert.equal(feedback.tool_call_id, call.id);
   assert.deepEqual(output.messages.filter(ToolMessage.isInstance).map(m => m.id), [oldError.id]);
 });
 

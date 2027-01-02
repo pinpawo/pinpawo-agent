@@ -8,7 +8,7 @@ import { originalTaskContext, plainOptions } from './plain-arms';
 import { briefCase, handoffMessage, rollingCase } from './brief';
 import { scopeMarker, timingCase, timingPrefix } from './timing';
 import { decisionIndex } from './continuity';
-import { comparisonText } from '../delegation-receipt';
+import { comparisonText, modelReceipt } from '../delegation-receipt';
 
 type Result = Awaited<ReturnType<typeof probeCarry>>;
 type Message = {
@@ -77,11 +77,9 @@ function inspect(i: number, { arm, prompt, policy, template, context }: typeof a
     elapsedMs: rows.at(-1)!.time - rows[0].time, stoppedInSetup: +!first,
   };
   if (withBrief && !first) {
-    // Require a completed tool result. A network error is not a missing delivery.
-    const dispatch = rows.filter(e =>
-      e.event === 'tool.start' && e.turn === 2 && e.name === 'delegate_capability').at(-1);
-    const result = dispatch && ends.get(dispatch.id)?.output.messages?.find(m => m.name === 'delegate_capability');
-    assert.ok(result && JSON.parse(result.content).status === 'stopped', key);
+    // A failed request alone cannot establish that the Worker stopped during setup.
+    const result = rows.filter(e => e.event === 'delegation.receipt' && e.turn === 2).at(-1)?.output.messages?.[0];
+    assert.ok(result && modelReceipt(result)?.status === 'stopped', key);
     assert.ok(!r.passed && !r.answer && r.secondStatus === 'stopped', key);
     assert.deepEqual(tools.filter(e => e.name === 'register_shipment').map(e =>
       [JSON.parse(e.input).shipment, ends.get(e.id)?.output.content.match(/REC-[A-F0-9]{8}/)?.[0]]),

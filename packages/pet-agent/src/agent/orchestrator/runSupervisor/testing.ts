@@ -1,7 +1,5 @@
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { tool } from '@langchain/core/tools';
-import { ToolNode } from '@langchain/langgraph/prebuilt';
-import { recoverCapabilityError } from '../runtime/capabilityError';
+import { readDelegationHandoff } from '../runtime/delegationHandoff';
 import { Command, StateGraph, START, END } from '@langchain/langgraph';
 import { createRunSupervisorAgent } from './agent';
 import { OrchestratorState, type OrchestratorStateType } from '../state';
@@ -151,9 +149,6 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
 } {
   const runner = createRunSupervisorAgent(params);
   return { invoke: async (input, config) => {
-    const capture = tool(() => new Command({ update: {} }), {
-      name: 'delegate_capability', description: 'Capture valid selected work without executing Capability.', schema: delegateCapabilitySchema,
-    });
     const graph = new StateGraph(OrchestratorState)
       .addNode('runSupervisor', async (_state, runtime) => {
         if (!_state.workQueue) throw new Error('Supervisor probe requires an initialized work queue.');
@@ -164,16 +159,12 @@ export function createRunSupervisorProbe(params: Parameters<typeof createRunSupe
       }, { ends: ['capability', 'parallel', END] })
       .addNode('parallel', () => ({}))
       .addEdge('parallel', END)
-      .addNode('capability', new ToolNode<typeof OrchestratorState.State>([capture], { handleToolErrors: false }), {
-        ends: ['runSupervisor'],
-        errorHandler: (state: typeof OrchestratorState.State, error) => {
-          const recovery = recoverCapabilityError(state, error);
-          if (recovery) return recovery;
-          throw error.error;
-        },
+      .addNode('capability', state => {
+        if (!readDelegationHandoff(state)) throw new Error('Supervisor probe received an invalid handoff.');
+        return {};
       })
-      .addEdge(START, 'runSupervisor').addConditionalEdges('capability', state =>
-        ToolMessage.isInstance(state.messages.at(-1)) ? 'runSupervisor' : END, ['runSupervisor', END]).compile();
+      .addEdge('capability', END)
+      .addEdge(START, 'runSupervisor').compile();
     const result = await graph.invoke({ runId: input.runId,
       workQueue: input.workQueue, runCapabilityDisclosure: input.capabilityDisclosure }, config);
     if (!result.workQueue) throw new Error('Supervisor probe returned without a work queue.');

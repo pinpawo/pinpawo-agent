@@ -9,8 +9,7 @@ import { createSupervisorDocumentReader } from './capabilityDocuments';
 import { buildRunSupervisorAgentSystemPrompt, buildRunSupervisorContextInput } from '../prompts/runSupervisorAgent';
 import type { RunSupervisorInput, RunSupervisorResult, RunSupervisorRunner } from './runner';
 import { getAgentMessageMetadata, getAgentMessageRunId, stampAgentMessageCreatedAt } from '../../messages';
-import { readMessageToolCallIds } from '../../../utils/messages';
-import { createToolProtocolMiddleware } from '../modelInvocation';
+import { createSupervisorToolProtocolMiddleware } from '../modelInvocation';
 import { systemPromptMiddleware } from '../../../prompts/systemPrompt';
 import { mergeCapabilityDisclosure } from './capabilityDisclosure';
 import { createSupervisorCapabilityDetailsTool } from './tools/detailsTool';
@@ -47,8 +46,6 @@ export function createRunSupervisorAgent(params: {
       });
       const disclosedDocuments = documents.readCapabilities(input.capabilityDisclosure.disclosedCapabilityNames, signal);
       const { messages: selected, history } = selectSupervisorMessages(input, runnableConfig);
-      // Calls land in Root. Even IDs hidden by this phase's view remain in use.
-      const reservedToolCallIds = input.messages.flatMap(readMessageToolCallIds);
       // Run-stable facts sit right before this run's messages: earlier history
       // and this context stay a cacheable prefix across the run's invocations.
       const runStart = selected.findIndex((message) => getAgentMessageRunId(message) === input.runId);
@@ -70,7 +67,7 @@ export function createRunSupervisorAgent(params: {
         middleware: [
           createSupervisorControlValidationMiddleware(input, agentMessages.length),
           systemPromptMiddleware,
-          createToolProtocolMiddleware(reservedToolCallIds),
+          createSupervisorToolProtocolMiddleware(input.messages),
           createMiddleware({
             name: 'SupervisorWorkProgress',
             stateSchema: supervisorAgentStateSchema,

@@ -121,21 +121,21 @@ function preparationRegistry(operations: PreparationOperation[], confirmed?: () 
 }
 
 function phaseResult(output: OrchestratorStateType, attempts: ReturnType<typeof observeBoundaryToolAttempts>['attempts'],
-  workerRuns: number, historicalCallIds: readonly (string | undefined)[] = [], preparationOperations?: PreparationOperation[]) {
+  workerRuns: number, historicalReceiptIds: readonly string[] = [], preparationOperations?: PreparationOperation[]) {
   const messages = output.messages.filter(message => getAgentMessageRunId(message) === output.runId);
   const last = messages.at(-1);
   const current = queryAgentMessages(messages);
   const entryGoal = current.goals('latest').select().messages[0]?.text;
   const request = current.main().select().messages.filter(HumanMessage.isInstance).at(-1)?.text;
-  const executions = readCapabilityExecutions(output.messages).filter(({ call, metadata }) =>
-    metadata.runId === output.runId && !historicalCallIds.includes(call.id))
+  const executions = readCapabilityExecutions(output.messages).filter(({ messageId, metadata }) =>
+    metadata.runId === output.runId && !historicalReceiptIds.includes(messageId))
     .map(({ call, execution, result }) => ({
       callId: call.id, workItemId: execution.workItemId, capability: execution.capability, objective: execution.task,
       briefing: execution.briefing, status: result.status, delivery: result.delivery?.text,
     }));
   const savedPlan = reportPlan(output.workQueue, output.workQueueRunId);
   const receipts = messages.flatMap(message => {
-    if (!ToolMessage.isInstance(message) || historicalCallIds.includes(message.tool_call_id)) return [];
+    if (!ToolMessage.isInstance(message) || (message.id && historicalReceiptIds.includes(message.id))) return [];
     const { name, status = 'success', tool_call_id: id } = message;
     const plan: ReportedPlan | undefined = status !== 'error' && name === 'update_plan'
       ? { ...savedPlan, plan: JSON.parse(message.text).items } : undefined;
@@ -232,7 +232,7 @@ export async function evaluateSupervisorClarification(
   const config = { configurable: { registry, thread_id: name }, recursionLimit: 40 };
   const beforeTrace = observeBoundaryToolAttempts();
   const afterTrace = observeBoundaryToolAttempts();
-  const historical = readCapabilityExecutions(seed.messages).map(({ call }) => call.id);
+  const historical = readCapabilityExecutions(seed.messages).map(({ messageId }) => messageId);
   let before: PhaseReport = { attempts: beforeTrace.attempts, workerRuns: 0 };
   let after: PhaseReport | undefined;
   let resumeRunId: string | undefined;

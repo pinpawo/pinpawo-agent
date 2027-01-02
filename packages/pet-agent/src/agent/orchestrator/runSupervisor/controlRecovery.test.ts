@@ -137,11 +137,8 @@ for (const problem of ['duplicate', 'unknown', 'invalid arguments', 'mixed read'
     assert.equal(main.length, 1);
     const [request] = main;
     assert.ok(AIMessage.isInstance(request));
-    // A provider may reuse the rejected IDs. The successful handoff must use
-    // the IDs settled by the protocol middleware, keeping all receipts distinct.
-    const ids = request.tool_calls!.map(call => call.id);
-    assert.equal(new Set(ids).size, problem === 'over budget' ? 1 : 2);
-    assert.ok(ids.every(id => id && !['call-0', 'call-1'].includes(id)));
+    assert.deepEqual(request.tool_calls?.map(call => call.id),
+      problem === 'over budget' ? ['retry'] : ['call-0', 'call-1']);
   });
 }
 
@@ -195,7 +192,9 @@ test('a malformed sibling prevents a valid single delegation from slipping throu
 
 async function run(responses: ConstructorParameters<typeof RecoveryModel>[0], executor = new RecoveryModel([])) {
   const supervisor = new RecoveryModel(responses);
-  const entry = new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]);
+  const entry = new RecoveryModel([new AIMessage({
+    id: 'entry-row', content: '', tool_calls: [{ name: 'plan_request', args: { goal: task.objective }, id: 'entry' }],
+  })]);
   const graph = createOrchestratorGraph({
     models: { act: supervisor, answer: entry, subagent: executor }, checkpoint: new MemorySaver(),
   });
@@ -203,6 +202,78 @@ async function run(responses: ConstructorParameters<typeof RecoveryModel>[0], ex
     { configurable: { thread_id: 'recovery', registry } });
   return { supervisor, executor, output };
 }
+
+test('Supervisor runs a parallel read batch with one previously settled call ID and one fresh ID', async () => {
+  const read = { name: 'list_work', id: 'read', args: {} };
+  const details = { name: 'capability_details', id: 'details', args: { names: ['general'] } };
+  const { supervisor, output } = await run([
+    new AIMessage({ id: 'local-row', content: '', tool_calls: [read] }),
+    new AIMessage({ id: 'local-row', content: '', tool_calls: [read, details] }),
+    new AIMessage('Done.'),
+  ]);
+  const receipts = supervisor.inputs[2].filter(ToolMessage.isInstance);
+  assert.deepEqual(receipts.map(m => m.tool_call_id), ['read', 'read', 'details']);
+  assert.ok(receipts.every(m => m.status !== 'error'));
+  assert.equal(new Set(receipts.map(m => m.id)).size, 3);
+  assert.deepEqual(output.runCapabilityDisclosure?.disclosedCapabilityNames, ['general']);
+});
+
+for (const count of [1, 2]) {
+  test(`Supervisor preserves a hidden Entry row when dispatching ${count} item(s) with its message ID`, async () => {
+    const { output, supervisor, executor } = await run([
+      createPair(),
+      messages => new AIMessage({
+        id: 'entry-row', content: '', tool_calls: pair(messages).tool_calls!.slice(0, count),
+      }),
+      new AIMessage({ id: 'entry-row', content: 'Done.' }),
+    ], new RecoveryModel(Array.from({ length: count }, () => new AIMessage('Checked.'))));
+    assert.ok(supervisor.inputs.every(turn => !turn.some(m => m.id === 'entry-row')));
+    const entry = output.messages.find(m => m.id === 'entry-row');
+    assert.ok(AIMessage.isInstance(entry) && entry.tool_calls?.[0]?.name === 'plan_request');
+    assert.equal(executor.inputs.length, count);
+    assert.deepEqual(readCapabilityExecutions(output.messages).map(e => e.call.id), ['call-0', 'call-1'].slice(0, count));
+    assert.equal(output.messages.at(-1)?.text, 'Done.');
+    assert.notEqual(output.messages.at(-1)?.id, entry.id);
+  });
+}
+
+test('Supervisor dispatches both parallel calls when the provider returns an empty message ID', async () => {
+  const { executor, output } = await run([
+    createPair(),
+    messages => new AIMessage({ id: '', content: '', tool_calls: pair(messages).tool_calls }),
+    new AIMessage('Done.'),
+  ], new RecoveryModel([new AIMessage('First.'), new AIMessage('Second.')]));
+  assert.equal(executor.inputs.length, 2);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(e => e.call.id), ['call-0', 'call-1']);
+  assert.equal(output.messages.at(-1)?.text, 'Done.');
+});
+
+test('identical delegations sharing a call ID in one response hand off exactly once', async () => {
+  const { output, executor } = await run([
+    createPair(),
+    messages => {
+      const [first] = pair(messages).tool_calls!;
+      return new AIMessage({ content: '', tool_calls: [first, { ...first, args: { ...first.args } }] });
+    },
+    new AIMessage('Done.'),
+  ], new RecoveryModel([new AIMessage('Verified.')]));
+  assert.equal(executor.inputs.length, 1);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(({ call }) => call.id), ['call-0']);
+});
+
+test('one call ID for different items blocks the whole batch before any handoff', async () => {
+  const executor = new RecoveryModel([]);
+  await assert.rejects(run([
+    call('update_plan', {
+      add: [task, { ...task, objective: 'Inspect tests.' }, { ...task, objective: 'Inspect docs.' }],
+    }, 'create'),
+    messages => {
+      const [first, second, third] = pair(messages).tool_calls!;
+      return new AIMessage({ content: '', tool_calls: [first, second, { ...third, id: second.id }] });
+    },
+  ], executor), { name: 'ToolCallProtocolError' });
+  assert.equal(executor.inputs.length, 0);
+});
 
 for (const [name, args] of [
   ['delegate_capability', {}],

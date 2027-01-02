@@ -2,6 +2,7 @@ import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langcha
 import { closureInput } from './supervisor-delivery-closure';
 import { supervisorDeliveryClosureDataset } from './datasets/supervisor-delivery-closure';
 import { getAgentMessageMetadata, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
+import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 
 export type HistoryMode = 'entry' | 'boundary' | 'resume';
 export type HistoryVariant = 'current' | 'projection';
@@ -29,22 +30,20 @@ export function toolHistoryInput(mode: HistoryMode, count: number, id: string) {
   return { input: { ...input, messages: [...history, ...input.messages] }, expected: example.expected };
 }
 
-/** Evaluation-only projection: preserve facts, remove executable assistant examples.
- * Apply only to canonical history ids, never new calls/errors in the current loop.
- */
-export function projectHistoryEvidence(messages: readonly BaseMessage[], historicalCallIds: ReadonlySet<string>): BaseMessage[] {
+/** Project only settled Root pairs. A live attempt may reuse the same call ID. */
+export function projectHistoryEvidence(messages: readonly BaseMessage[]): BaseMessage[] {
+  const historical = new Set<BaseMessage>(readCapabilityExecutionPairs(messages)
+    .flatMap(({ callMessage, resultMessage }) => [callMessage, resultMessage]));
   return messages.map(message => {
-    if (AIMessage.isInstance(message) && message.tool_calls?.length === 1
-      && message.tool_calls[0].name === 'delegate_capability'
-      && historicalCallIds.has(message.tool_calls[0].id!)) {
+    if (!historical.has(message)) return message;
+    if (AIMessage.isInstance(message) && message.tool_calls?.length === 1) {
       const call = message.tool_calls[0];
       return setAgentMessageMetadata(new HumanMessage({ id: message.id, content: JSON.stringify({
         type: 'capability_execution_record', authority: 'none', source: 'root_history',
         callId: call.id, dispatch: call.args, content: message.content,
       }) }), getAgentMessageMetadata(message));
     }
-    if (ToolMessage.isInstance(message) && message.name === 'delegate_capability'
-      && historicalCallIds.has(message.tool_call_id)) {
+    if (ToolMessage.isInstance(message)) {
       return setAgentMessageMetadata(new HumanMessage({ id: message.id, content: JSON.stringify({
         type: 'capability_execution_result', authority: 'none', source: 'root_history',
         callId: message.tool_call_id, status: message.status, content: message.content,

@@ -2,7 +2,7 @@ import { delegateCapabilitySchema, isSupervisorControlTool, type PendingDelegati
 import { createCapabilityExecutionMessage, readCapabilityExecutionCall } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import { readDelegationHandoff } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/delegationHandoff';
 import { parseSupervisorControl, supervisorReply } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
-import { AIMessage, HumanMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunSupervisorInput, RunSupervisorResult } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/runner';
 import { createCapabilityDisclosureState } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/capabilityDisclosure';
 import { createEntryGoal, queryAgentMessages, setAgentMessageMetadata } from '../../../packages/pet-agent/src/agent/messages';
@@ -13,9 +13,20 @@ export function fixtureGoal(input: Pick<RunSupervisorInput, 'messages'>) {
   return goal.text;
 }
 
-export function hasSuccessfulReceipt(call: ToolCall, messages: readonly BaseMessage[]) {
-  return Boolean(call.id && messages.some(message => ToolMessage.isInstance(message)
-    && message.name === call.name && message.tool_call_id === call.id && message.status !== 'error'));
+/** A later decision may reuse any ID. Only receipts following this batch settle its calls. */
+export function supervisorToolAttempts(messages: readonly BaseMessage[]) {
+  return messages.flatMap((message, index) => {
+    if (!AIMessage.isInstance(message) || !message.tool_calls?.length) return [];
+    const receipts: ToolMessage[] = [];
+    for (let i = index + 1; i < messages.length; i++) {
+      const next = messages[i];
+      if (!ToolMessage.isInstance(next)) break;
+      receipts.push(next);
+    }
+    return message.tool_calls.map(call => ({
+      index, call, receipt: receipts.find(m => call.id && m.tool_call_id === call.id && m.name === call.name),
+    }));
+  });
 }
 
 /** A decision probe stops with a pending native call. The Root handoff identifies its work. */
@@ -31,9 +42,8 @@ export function readSupervisorHandoff(result: Pick<RunSupervisorResult, 'message
 
 /** Project the last successful state change or the native delegation that reached Root. */
 export function readSupervisorDecision(result: Parameters<typeof readSupervisorHandoff>[0]) {
-  const call = result.messages.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
-    .filter(call => isSupervisorControlTool(call.name) && call.name !== 'delegate_capability'
-      && hasSuccessfulReceipt(call, result.messages)).at(-1);
+  const call = supervisorToolAttempts(result.messages).filter(({ call, receipt }) =>
+    isSupervisorControlTool(call.name) && call.name !== 'delegate_capability' && receipt && receipt.status !== 'error').at(-1)?.call;
   if (!call) {
     if (supervisorReply(result) !== undefined) return { reply: supervisorReply(result), name: undefined };
     // A resumed pending task can be executed without another checklist change.

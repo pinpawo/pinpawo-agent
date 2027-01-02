@@ -25,12 +25,16 @@ export function readDelegationHandoff(state: {
 // A provider can repeat a call ID even after its dispatch has left model context.
 // The pre-dispatch iteration is stable across approval resume and shared
 // by parallel branches, whose individual call IDs distinguish them.
+export function delegationIdForCall(runId: string, iteration: number, callId: string) {
+  return identity('delegation', runId, String(iteration), callId);
+}
+
 export function capabilityExecutionInput(
   { item, briefing }: SelectedWork, runId: string, iteration: number, callId: string,
 ): CapabilityExecutionInput {
   return {
     workItemId: item.id,
-    delegationId: identity('delegation', runId, String(iteration), callId),
+    delegationId: delegationIdForCall(runId, iteration, callId),
     capability: item.capability, task: item.objective, briefing,
   };
 }

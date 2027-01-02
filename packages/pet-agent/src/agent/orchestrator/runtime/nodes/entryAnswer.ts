@@ -1,20 +1,22 @@
-import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage, type ToolCall } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, SystemMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { tool, type ToolRuntime } from '@langchain/core/tools';
+import { tool, ToolInputParsingException, type StructuredToolInterface, type ToolRuntime } from '@langchain/core/tools';
 import { isDeepStrictEqual } from 'node:util';
 import { Command, END, START, StateGraph, isCommand, type LangGraphRunnableConfig } from '@langchain/langgraph';
-import { ToolNode, toolsCondition } from '@langchain/langgraph/prebuilt';
+import { toolsCondition } from '@langchain/langgraph/prebuilt';
 import { z } from 'zod';
 import {
   ENTRY_ROUTING_LANE,
   createEntryGoal,
+  getAgentMessageRunId,
+  isEntryRoutingMessage,
   isPublicConversationMessage,
   stampAgentMessageCreatedAt,
   setAgentMessageMetadata,
 } from '../../../messages';
 import { hasPendingWork } from '../../runSupervisor/state';
 import { escapeXmlAttribute, indentXmlBlock, xmlTextBlock } from '../../../../prompts/xml';
-import { isToolCallContentBlock } from '../../../../utils/messages';
+import { rewriteToolCalls } from '../../toolCallProtocol';
 import { invokeOrchestratorModel } from '../../modelInvocation';
 import { selectEntryAnswerMessages } from '../../messageViews';
 import { buildEntryAnswerSystemPrompt } from '../../prompts';
@@ -47,15 +49,7 @@ function entryRoutingMetadata(runId: string) {
   return { lane: ENTRY_ROUTING_LANE, runId };
 }
 
-// ToolNode turns validation and execution errors into ordinary tool receipts.
-// They belong to Entry even when its next turn answers directly and returns to Root.
-class EntryRoutingToolNode extends ToolNode<OrchestratorStateType> {
-  protected override async runTool(call: ToolCall, config: LangGraphRunnableConfig, state: OrchestratorStateType) {
-    const result = await super.runTool(call, config, state);
-    if (!isCommand(result)) setAgentMessageMetadata(result, entryRoutingMetadata(state.runId));
-    return result;
-  }
-}
+class NoPendingWorkError extends Error {}
 
 function entryHandoff(
   runtime: ToolRuntime<OrchestratorStateType>,
@@ -86,7 +80,7 @@ function entryHandoff(
 export function createContinueTool() {
   return tool(async ({ goal }: { goal?: string }, runtime: ToolRuntime<OrchestratorStateType>) => {
     if (!hasPendingWork(runtime.state.workQueue)) {
-      throw new Error('No unfinished plan is available to continue.');
+      throw new NoPendingWorkError('No unfinished plan is available to continue.');
     }
     // Continue adopts the existing queue without changing any items.
     return entryHandoff(runtime, goal, { workQueueRunId: runtime.state.runId });
@@ -160,23 +154,6 @@ export function entryPlanMessage({ workQueue, workQueueRunId, runId }:
   });
 }
 
-/** Drop repeated calls everywhere the message lists them, keeping `kept`. */
-function withoutRepeatedCalls(message: AIMessage, kept: ToolCall[]) {
-  const ids = new Set(kept.map((call) => call.id));
-  const isDropped = (block: unknown) => !ids.has((block as { id?: string }).id);
-  const rawCalls = message.additional_kwargs?.tool_calls;
-  return new AIMessage({
-    ...message,
-    content: Array.isArray(message.content)
-      ? message.content.filter((block) => !isToolCallContentBlock(block) || !isDropped(block))
-      : message.content,
-    additional_kwargs: Array.isArray(rawCalls)
-      ? { ...message.additional_kwargs, tool_calls: rawCalls.filter((call) => !isDropped(call)) }
-      : message.additional_kwargs,
-    tool_calls: kept,
-  });
-}
-
 function entryDecision(response: BaseMessage) {
   if (!AIMessage.isInstance(response)) {
     throw new Error('Entry Answer model must return an AIMessage.');
@@ -193,7 +170,8 @@ function entryDecision(response: BaseMessage) {
   if (!distinct.length && !response.text.trim()) {
     throw new Error('Entry Answer must reply or request routing.');
   }
-  return distinct.length === calls.length ? response : withoutRepeatedCalls(response, distinct);
+  if (distinct.length === calls.length) return response;
+  return rewriteToolCalls(response, new Map(calls.map(call => [call, distinct.includes(call) ? call : undefined])));
 }
 
 export function createEntryAnswerSubgraph(
@@ -209,8 +187,40 @@ export function createEntryAnswerSubgraph(
   const routingOptions: Parameters<NonNullable<typeof answerModel.bindTools>>[1] =
     config.entryAnswerToolOptions ?? { parallel_tool_calls: false };
   const model = answerModel.bindTools(tools, routingOptions);
-  const routingTools = new EntryRoutingToolNode(tools);
-  const routeNames: string[] = tools.map(tool => tool.name);
+  const routes = new Map<string, StructuredToolInterface>(tools.map(route => [route.name, route]));
+
+  // Only the scheduled decision is pending. An older receipt can legitimately
+  // have the same call ID, including an error from this run.
+  const invokeRoute = async (state: OrchestratorStateType, config: LangGraphRunnableConfig) => {
+    const request = state.messages.at(-1);
+    if (!AIMessage.isInstance(request) || request.tool_calls?.length !== 1
+      || !isEntryRoutingMessage(request) || getAgentMessageRunId(request) !== state.runId) {
+      throw new Error('Expected one routing request from the current Entry run.');
+    }
+    const [call] = request.tool_calls;
+    const route = routes.get(call.name);
+    if (!route || !call.id) throw new Error('Invalid Entry routing call.');
+
+    config.signal?.throwIfAborted();
+    const runtime = {
+      ...config, state, toolCallId: call.id, config,
+      context: config.context, store: config.store ?? null,
+      writer: config.writer ?? config.configurable?.writer ?? null,
+    };
+    try {
+      const result = await route.invoke({ ...call, type: 'tool_call' }, runtime);
+      if (!isCommand(result) || result.graph !== Command.PARENT) throw new Error('Expected an Entry handoff.');
+      return result;
+    } catch (error) {
+      config.signal?.throwIfAborted();
+      if (!(error instanceof ToolInputParsingException || error instanceof NoPendingWorkError)) throw error;
+      const feedback = new ToolMessage({
+        name: call.name, tool_call_id: call.id, status: 'error',
+        content: `Error: ${error.message}\n Please fix your mistakes.`,
+      });
+      return { messages: [setAgentMessageMetadata(feedback, entryRoutingMetadata(state.runId))] };
+    }
+  };
 
   const invokeModel = async (
     state: OrchestratorStateType,
@@ -244,15 +254,15 @@ export function createEntryAnswerSubgraph(
       const response = await invokeOrchestratorModel(model, {
         systemMessage,
         messages: feedback ? [...messages, ...feedback] : messages,
-        history: feedback ? [...state.messages, ...feedback] : state.messages,
+        history: state.messages,
       }, runnableConfig);
       return entryDecision(response);
     };
     let committed = await decide();
     const call = committed.tool_calls?.[0];
-    if (call && !routeNames.includes(call.name)) {
+    if (call && !routes.has(call.name)) {
       // A normal subgraph return publishes its messages to Root. Keep this
-      // pair local to one correction and reserve its call ID on the retry.
+      // pair local to one correction.
       const feedback = new ToolMessage({
         name: call.name, tool_call_id: call.id!, status: 'error',
         content: 'This tool is unavailable at Entry. Choose one of the available tools, or answer directly.',
@@ -260,7 +270,7 @@ export function createEntryAnswerSubgraph(
       runnableConfig?.signal?.throwIfAborted();
       committed = await decide([committed, feedback]);
       const retry = committed.tool_calls?.[0];
-      if (retry && !routeNames.includes(retry.name)) {
+      if (retry && !routes.has(retry.name)) {
         throw new Error(`Entry routing failed after one correction. Tool "${retry.name}" is unavailable at Entry.`);
       }
     }
@@ -275,7 +285,7 @@ export function createEntryAnswerSubgraph(
 
   return new StateGraph(OrchestratorState)
     .addNode('model', invokeModel)
-    .addNode('tools', routingTools)
+    .addNode('tools', invokeRoute)
     .addEdge(START, 'model')
     .addConditionalEdges('model', toolsCondition, {
       tools: 'tools',

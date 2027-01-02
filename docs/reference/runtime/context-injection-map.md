@@ -252,7 +252,9 @@ Current-run pairs and the Worker's own tools keep their native protocol.
 The [tool protocol middleware](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)
 still reserves call IDs from the selected main records when checking new calls.
 
-The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)
+The Root `capability` node executes each selected item directly. A single
+handoff enters this node once. Parallel dispatch sends one `Send` per item to
+the same node. The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWork.ts)
 uses the work item, capability, thread, working directory and authorization
 generation to select a child namespace. The [Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts)
 prepares the messages, Toolkit fields and model-call budget once per

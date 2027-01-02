@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { deliveryIndex, visibleReferences, type DeliveryReference } from '../messages/evidence';
 import { MAX_PREVIEW_CHARS, TOTAL_PREVIEW_CHARS, preview } from '../messages/evidence/preview';
 import type { WorkItem } from '../workQueue/queue';
-import { readCapabilityExecutionPairs, readCapabilityExecutions } from './executionMessages';
+import { executionsFromPairs, readCapabilityExecutionPairs } from './executionMessages';
 import { isContextCompactionMessage } from './messageViews/retention';
 
 const envelope = z.object({
@@ -35,7 +35,9 @@ export const referenceInstructions = [
 export function compactionReferences(
   messages: readonly BaseMessage[], retiring: readonly BaseMessage[], work: readonly WorkItem[],
 ) {
-  const index = deliveryIndex(readCapabilityExecutions(messages));
+  // Filtering out retained messages first could make unrelated rows adjacent.
+  const history = readCapabilityExecutionPairs(messages);
+  const index = deliveryIndex(executionsFromPairs(history));
   const sources = new Map<string, Source>();
   let deliveries = 0, files = 0;
   function label(source: Source) {
@@ -51,7 +53,9 @@ export function compactionReferences(
         purpose, previous_work_item_id: work_item_id };
     }));
   const replacements = new Map<BaseMessage, string>();
-  const pairs = readCapabilityExecutionPairs(retiring);
+  const retiringSet = new Set(retiring);
+  const pairs = history.filter(({ callMessage, resultMessage }) =>
+    retiringSet.has(callMessage) && retiringSet.has(resultMessage));
   const limit = Math.min(MAX_PREVIEW_CHARS, Math.floor(TOTAL_PREVIEW_CHARS / Math.max(1, pairs.length)));
   for (const { record, resultMessage } of pairs) {
     if (record.kind !== 'executed' || !record.result.delivery || record.result.status !== 'returned') continue;

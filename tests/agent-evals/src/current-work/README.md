@@ -58,7 +58,7 @@
 | [Entry](../../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/entryAnswer.ts) | 主历史、本轮路由纠错和只读工作清单。plan_request 新建空清单，delegate_once 沿用清单，continue 认领仍有待办的清单 | 对照用户原话、接受的路由和本轮解析请求。直接澄清时尚无 Supervisor 决策 |
 | [Supervisor 初次进入](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorEntry.ts) | 最近一条目标，及近期最多四个符合条件的历史轮次的原始委派对和成功更新记录 | 清空待办后，旧交付仍可能来自主历史、示例或摘要 |
 | [Supervisor 回程](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/supervisorBoundary.ts) | 保留最近一条目标和本轮控制消息，按未被替换的工作项找回匹配轮次的原始委派，其他旧委派投影为结果。continue 可直接进入该视图 | 对照清单、实际派工和回复。一个历史轮次内可包含多个工作项 |
-| [Worker](../../../../packages/pet-agent/src/subagent/workerHistory.ts) | 主历史、按原顺序选择的全部目标、可容纳的同工单私有证据和选中任务 | 对照真实工具结果和交付。换工单时隔离私有历史，同工单历史放不下时可能只看到摘要或缺口提示 |
+| [Worker](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) | 主历史、按原顺序选择的全部目标、本次任务和同工单已发布的 Note 批次 | 对照真实工具结果和交付。检查工单隔离，主线交付和同一批工具结果分别核对 |
 
 当前图通过 [queryAgentMessages](../../../../packages/pet-agent/src/agent/messages/query.ts) 选择目标。只有成功交接的显式目标会写入独立消息。评测记录的 `resolvedRequest` 取成功交接时可见的最近目标。直接回复时记为空，空参数继续时可以沿用之前的目标。原始用户消息、目标与实际工作项应分开核对。历史样本中的 `runUserRequest` 字段仅描述当时的实现。
 
@@ -68,7 +68,7 @@
 
 ### Worker 预算单独观察
 
-Worker 达到预算水位会交接。[同工单再委派](../../../../packages/pet-agent/src/subagent/budgetMiddleware.ts)按完整输入估算决定是否带入私有证据。主历史摘要是另一条路径。另用同一在线模型调用 [runBudgetHandoffCase](../budget-handoff-evaluation.ts) 的两个现有场景，各两次，仅检查确定性条件。水位交接两次都通过公共交付继续验证。直接超限两次都停止该次执行，后续重新读取再验证。四次均取得实际验证结果。另跑同工单、切换工单和预算边界的 14 项离线测试，全部通过。以上数据不并入主实验。
+Worker 达到[预算水位](../../../../packages/pet-agent/src/subagent/budgetMiddleware.ts)会交接。以下结果来自当时会按预算带入私有证据的实现。主历史摘要是另一条路径。另用同一在线模型调用 [runBudgetHandoffCase](../budget-handoff-evaluation.ts) 的两个现有场景，各两次，仅检查确定性条件。水位交接两次都通过公共交付继续验证。直接超限两次都停止该次执行，后续重新读取再验证。四次均取得实际验证结果。另跑同工单、切换工单和预算边界的 14 项离线测试，全部通过。以上数据不并入主实验。
 
 ### 其余架构和测试检查
 

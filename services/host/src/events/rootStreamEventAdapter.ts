@@ -47,9 +47,8 @@ function belongsToRun(message: BaseMessage, runId: unknown) {
   return typeof runId === 'string' && getAgentMessageRunId(message) === runId;
 }
 
-function workerNamespaceDepth(namespace: readonly string[]) {
-  if (namespace[0]?.startsWith('capability:')) return 1;
-  return namespace[0] === 'capability' && /^worker-[0-9a-f]{24}$/.test(namespace[1] ?? '') ? 2 : 0;
+function isWorkerNamespace([node, task]: readonly string[]) {
+  return node?.startsWith('capability:') && /^worker-[0-9a-f]{24}:.+$/.test(task ?? '');
 }
 
 function readDisplayText(value: unknown, maxLength = 500): string | null {
@@ -146,9 +145,8 @@ export async function consumeRootStream(
     sequence++;
     // Drain even after cancellation so the graph can settle before cleanup.
     if (!observer.isCurrent()) continue;
-    const workerDepth = workerNamespaceDepth(namespace);
     if (mode === 'tools') {
-      if (workerDepth && namespace.length > workerDepth
+      if (isWorkerNamespace(namespace) && namespace[2]?.startsWith('tools:')
         && !(data.event === 'on_tool_error' && data.error != null && isGraphInterrupt(data.error))) {
         const operation = observer.projectToolEvent?.(data);
         if (operation) emitEvent(operation);
@@ -199,7 +197,7 @@ export async function consumeRootStream(
     }
     if (readRecord(payload.__metadata__)?.cached === true) continue;
     if (namespace.length) {
-      if (namespace.length !== workerDepth) continue;
+      if (namespace.length !== 2 || !isWorkerNamespace(namespace)) continue;
       // Middleware may return the whole history as its write; the model node only writes its new output.
       for (const message of readNodeMessages(payload.model_request)) {
         if (!AIMessage.isInstance(message) || !message.id || isSyntheticAgentMessage(message)) continue;

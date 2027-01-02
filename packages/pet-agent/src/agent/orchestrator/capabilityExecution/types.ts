@@ -15,6 +15,8 @@ import type { ToolAuthorizationRecord } from '../../../autoReview/reviewAuthoriz
 /** Task data, not rendered briefing text or a graph routing command. */
 export type CapabilityExecutionDelegation = Readonly<DelegationSpec> & {
   readonly id: string;
+  /** Only WorkQueue delegations can inherit published evidence. */
+  readonly workItemId?: string;
   readonly runId: string;
 };
 
@@ -22,7 +24,7 @@ export type CapabilityExecutionInput = {
   /** Resolved by the caller's registry, never supplied directly by the model. */
   readonly capability: CompiledCapability;
   readonly delegation: CapabilityExecutionDelegation;
-  /** Canonical messages. The Worker reads the main conversation. */
+  /** Root messages, including published evidence outside the compacted main view. */
   readonly history: readonly BaseMessage[];
 };
 

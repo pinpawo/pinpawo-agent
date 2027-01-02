@@ -80,8 +80,12 @@ test('parallel handoff publishes one native request and its unchanged queue snap
   assert.equal(request.additional_kwargs.reasoning_content, 'Inspect separately.');
 });
 
-test('a serial continuation of parallel work recovers only the selected item’s private evidence', async () => {
-  const inspect = tool(({ target }) => `private-${target}`, {
+test('a serial continuation of parallel work includes only the selected item’s Note and tool result', async () => {
+  const inspected: string[] = [];
+  const inspect = tool(({ target }) => {
+    inspected.push(target);
+    return `result-${target}`;
+  }, {
     name: 'inspect', description: 'Look up evidence.', schema: z.object({ target: z.string() }),
   });
   const registry = compileAgentRegistry({
@@ -94,8 +98,10 @@ test('a serial continuation of parallel work recovers only the selected item’s
   const firstTurn = (messages: BaseMessage[]) => {
     const briefing = messages.find(isDelegationBriefingMessage)!;
     const target = briefing.text.includes('Check 0') ? 'A' : 'B';
-    return ToolMessage.isInstance(messages.at(-1)) ? new AIMessage(`public-${target}`)
-      : call('inspect', { target }, `inspect-${target}`);
+    if (ToolMessage.isInstance(messages.at(-1))) return new AIMessage(`public-${target}`);
+    const request = call('inspect', { target }, `inspect-${target}`);
+    request.content = `note-${target}`;
+    return request;
   };
   const first = await createOrchestratorGraph({ checkpoint, models: {
     answer: new RecoveryModel([call('plan_request', { goal: task.objective }, 'entry')]),
@@ -113,10 +119,15 @@ test('a serial continuation of parallel work recovers only the selected item’s
   assert.equal(readCapabilityExecutions(resumed.messages).at(-1)?.execution.workItemId, first.workQueue.items[0].id);
   const [input] = worker.inputs;
   assert.ok(input.some(message => message.text.includes('public-B')));
-  assert.deepEqual(input.filter(ToolMessage.isInstance).map(message => [message.tool_call_id, message.text]),
-    [['inspect-A', 'private-A']]);
-  assert.ok(!input.some(message => message.text.includes('private-B')));
-  assert.ok(!resumed.messages.some(message => message.text.includes('private-A') || message.text.includes('private-B')));
+  assert.deepEqual(inspected.sort(), ['A', 'B']);
+  const briefing = input.at(-1)!;
+  assert.ok(isDelegationBriefingMessage(briefing));
+  assert.deepEqual(input.filter(ToolMessage.isInstance), []);
+  for (const value of ['note-A', 'inspect-A', 'result-A']) assert.ok(briefing.text.includes(value));
+  for (const value of ['note-B', 'inspect-B', 'result-B']) assert.ok(!input.some(m => m.text.includes(value)));
+  for (const value of ['result-A', 'result-B']) {
+    assert.equal(resumed.messages.filter(m => m.text === value).length, 1);
+  }
 });
 
 for (const problem of ['duplicate', 'unknown', 'invalid arguments', 'mixed read', 'over budget'] as const) {

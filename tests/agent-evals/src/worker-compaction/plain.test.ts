@@ -62,7 +62,7 @@ test('the last parallel batch is summarized including its results, never present
   assert.equal(batch.tool_calls!.length, 3);
 });
 
-test('after an actual abort the previous delegation is updated with the post-cut receipt before re-entry', async () => {
+test('historical replay includes the confirmed post-cut receipt from the last input before abort', async () => {
   const seed = 'after-cut';
   const probe = { arm: 'F', abortAfterWrite: true } as const;
   const baseline = await probeCarry(seed, 'late', 'tail',

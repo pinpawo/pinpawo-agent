@@ -41,7 +41,9 @@ export type Trial = {
   evidenceArm?: EvidenceArm;
   task?: ReturnType<typeof taskView>;
   includeInherited?: 'plain' | 'marked' | 'both';
-  onInput?: (id: string, messages: BaseMessage[]) => void;
+  // Scoped to a historical replay, including the explicit stop-after-write probe.
+  transcripts?: Map<string, BaseMessage[]>;
+  onInput?: (id: string, messages: BaseMessage[], raw: BaseMessage[]) => void;
 };
 export const trial = new AsyncLocalStorage<Trial>();
 
@@ -195,7 +197,7 @@ export function createSubagentBudgetMiddleware(options: Parameters<typeof produc
       if (experiment.replay) return experiment.replay(id, next.messages);
       if (experiment.pair?.replies.length) return experiment.pair.replies.shift()!;
       experiment.task?.observe(next.systemMessage ?? request.systemMessage, next.messages, next.tools ?? request.tools);
-      experiment.onInput?.(id, next.messages);
+      experiment.onInput?.(id, next.messages, raw);
       if (next.toolChoice === 'none') experiment.finalCalls++;
       return handler(next);
     };

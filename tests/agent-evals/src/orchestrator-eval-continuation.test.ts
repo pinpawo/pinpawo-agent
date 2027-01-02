@@ -9,7 +9,7 @@ import { getAgentMessageMetadata, setAgentMessageDelegationScope } from '../../.
 import { ORCHESTRATOR_MAX_ITERATIONS } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/constants';
 import { buildRouteEvalInput } from './orchestrator-eval-fixtures';
 import { target as routeTarget } from './orchestrator-route.eval';
-import { target as flowTarget, isPriorWorkerReply, matchPriorWorkerDelivery, messageHasLaneMeta } from './orchestrator-flow.mock-subagent.eval';
+import { target as flowTarget, isPrivateWorkerInput, matchPriorWorkerDelivery, messageHasLaneMeta } from './orchestrator-flow.mock-subagent.eval';
 import { orchestratorFlowMockSubagentDataset } from './datasets/orchestrator-flow-mock-subagent';
 
 class ScriptedModel extends BaseChatModel {
@@ -107,20 +107,18 @@ test('a continued Worker must receive the exact earlier result under its origina
   assert.equal(matchPriorWorkerDelivery([pair.receipt])(pair.data), false);
 });
 
-test('private reply probe distinguishes identical replies from different work items on the same lane', () => {
+test('private reply probe rejects replay from either the same work item or a different one', () => {
   const { messages } = buildRouteEvalInput({ user_message: 'Check.', completed_results: ['Same.'],
     progress_results: ['Same.', 'Same.'] });
   const executions = readCapabilityExecutions(messages);
-  const current = executions[2].execution.delegationId;
   const reply = (index: number) => setAgentMessageDelegationScope(
     new AIMessage('Same.'), executions[index].result.delivery!.scope);
-  assert.equal(isPriorWorkerReply(reply(0), current, executions), false);
-  assert.equal(isPriorWorkerReply(reply(1), current, executions), true);
-  assert.equal(isPriorWorkerReply(reply(2), current, executions), false);
-  assert.equal(isPriorWorkerReply(new AIMessage('Same.'), current, executions), false);
+  assert.equal(isPrivateWorkerInput(reply(0)), true);
+  assert.equal(isPrivateWorkerInput(reply(1)), true);
+  assert.equal(isPrivateWorkerInput(new AIMessage('Same.')), false);
 });
 
-test('flow target stops at the real Root budget, then continues with public results and same-item replies', async () => {
+test('flow target stops at the real Root budget, then continues with public results and no private replay', async () => {
   const fixture = orchestratorFlowMockSubagentDataset.cases
     .find(item => item.name === 'capability-budget-stop-explicit-input-continues-plan')!;
   const entry = new ScriptedModel([call('plan_request', { goal: fixture.input.user_message }), call('continue', {})]);
@@ -140,7 +138,7 @@ test('flow target stops at the real Root budget, then continues with public resu
   assert.equal(result.follow_up_fresh_run, true);
   assert.equal(result.follow_up_plan_preserved, true);
   assert.equal(result.follow_up_prior_delivery_seen, true);
-  assert.equal(result.carryover_seen, true);
+  assert.equal(result.carryover_seen, false);
   assert.equal(result.private_message_leak, false);
   assert.equal(result.delegation_count, ORCHESTRATOR_MAX_ITERATIONS + 1);
   assert.equal(result.latest_announce_lane, 'capability:explore');

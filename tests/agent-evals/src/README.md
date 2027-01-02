@@ -24,10 +24,16 @@ npm run eval:list -w @pinpawo-tests/agent-evals -- pet-agent
 | Diagnostics | Plan formation, Capability discovery details, and long tool history | Explain failures or cost. Do not add overlapping diagnostic scores to the Pet Agent result. |
 
 Deterministic graph tests own invariants that must hold regardless of the
-model: A → B → A private context reuse/isolation, queue ownership, and
+model: A → B → A isolation of published work-item evidence, queue ownership, and
 approval resumption on the original invocation. Model evals own choices and
 outcomes. Supervisor can mark multiple items complete in one update.
 The synthetic execution ledger independently verifies external writes.
+
+Each new delegation starts with a fresh Worker. [Current input tests](worker-progress/progress.test.ts)
+check the briefing against same-item Notes, paired calls and returned content.
+[Historical compaction replays](worker-compaction/README.md) supply their own
+recorded messages. [Stop diagnostics](review-runtime/continuity.md) distinguish
+approval resumption from a fresh delegation after unpublished work.
 
 Compare scores only on matched case IDs, rubric/fixture versions, and model
 roles. Report graded coverage alongside scores, and keep subject invocation

@@ -63,8 +63,7 @@ export function createOrchestratorGraph(config: OrchestratorConfig) {
     .addNode('joinParallel', joinParallel, {
       ends: [END, 'delegationBoundary', 'throwRunFailure'], errorHandler: runTermination.onNodeError,
     })
-    // A per-thread subgraph includes its parent node name in the checkpoint
-    // namespace. Reuse this node when an item switches between batch and solo.
+    // Direct handoffs and parallel sends share execution and error handling.
     .addNode('capability', async (state: CapabilityTask, config) => {
       try {
         return await executeSelectedWork(state, config);

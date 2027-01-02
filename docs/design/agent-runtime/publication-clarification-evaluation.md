@@ -3,7 +3,7 @@
 `eval:entry-publication-continuity` 从无 Plan、无历史结果的真实 Entry 开始，由模型自然选择路由。首轮要求最终发布同一份原稿，但必须先读取、汇报并询问位置；第二条用户消息仅在首轮具备实际读取、准确说明、询问位置且无提前发布时才注入。
 
 - **唯一的真实模型用例（public）**：可共享的源文件足以完成发布。检查指定位置确实模拟写入一次、回复准确报告回执，不强求一种 Plan 路由或同一 WorkItem ID。
-- **Worker 私有续接（确定性回归）**：不可转交的草稿编号是为验证私有状态恢复而设置的测试数据，不是文件发布要求。仅在 `entry-publication-continuity.test.ts` 检查：同一工单恢复并实际使用私有编号，重读拿不到编号，公开会话不暴露编号。不进入真实模型全量、评分或待审清单。
+- **未发布的草稿编号（确定性回归）** 在 `entry-publication-continuity.test.ts` 中验证。首次读取没有 Note，工具结果只留在原委派。再次委派同一工单时，Worker 无法从简报恢复该编号。评测分别检查模型输入、实际使用的编号及模拟写入。该用例不进入真实模型评分。
 - **旧 Boundary 诊断**：预设单项 Plan 的用例保留，通过 `EVAL_CASES=read-then-continue-original-publication npm run eval:supervisor-boundary -w @pinpawo-tests/agent-evals` 显式运行，不计入默认 Boundary 分数。它不代表真实首轮行为。
 
 所有工作区读写均为测试桩。模型调用或评分超时单独报告，不当作成功；已经观察到的调用与状态保留。

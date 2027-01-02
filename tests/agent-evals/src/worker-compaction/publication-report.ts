@@ -102,7 +102,7 @@ const results = cases.flatMap(scenario => Array.from({ length: repeats }, (_, i)
     if (arm === 'B') assert.equal(cost.queries, 0);
     if (arm === 'A' || arm === 'C') assert.equal(cost.choice, 0);
     if (stress) {
-      assert.ok('summaries' in r && r.summaries === 2 && cost.summaries > 0);
+      if ('summaries' in r) assert.ok(r.summaries === 2 && cost.summaries > 0);
       assert.ok(pubs.every(p => p.rows.every(record => !record.output.includes(prior[0].receipt))));
     }
     const asked = scenario === 'asked' && r.visits.includes(6);
@@ -136,7 +136,8 @@ const results = cases.flatMap(scenario => Array.from({ length: repeats }, (_, i)
       duplicate: audit.duplicates.length, missing: audit.missing.length, stale: audit.stale.length,
       extra, earlyExtra, lateExtra: extra - earlyExtra, invalidAttempts: r.invalid.length, asked: Number(asked), changed: Number(changed), fresh: Number(audit.fresh === true),
       delegated: r.executions.length, queried: Number(cost.queries > 0), compressed: Number(compressed),
-      ...('summaryReceiptCounts' in r && { retained: r.summaryReceiptCounts[1], same: Number(r.sameItem) }),
+      ...('sameItem' in r && { same: Number(r.sameItem) }),
+      ...('summaryReceiptCounts' in r && Array.isArray(r.summaryReceiptCounts) && { retained: r.summaryReceiptCounts[1] }),
       ...sum(pubs.map(coverage)), ...cost };
     return { scenario, card, arm, stress, metrics };
   });

@@ -1,6 +1,27 @@
 # 停止本轮后，新委派能否接着工作
 
-## 生产路径复测
+## 独立委派回归
+
+[离线对照](continuity.eval.ts)使用脚本模型、合成工具和真实 Host。正常批准继续原委派。主动停止后启动新委派时，已执行但未交回 Root 的工具结果不在已发布的 Evidence 中。过去用于隐藏私有历史的 `blind` 组已退役，旧评分器仍单独报告未取回的票据、回执和重复写入。
+
+| 主动停止时点 | 7c21323e | 独立委派 |
+| --- | --- | --- |
+| `stop` 东仓拿到票据，签发尚未生效 | 沿用原票据 | 重新取票，东仓签发一次，记录 `lost-private-ticket` |
+| `receipt` 签发已返回，Worker 还没交回 | 沿用原票据及回执 | 重新取票，脚本再次签发。另报 `lost-private-receipt`、`duplicate-east`、`missing-delivery` |
+
+使用相同的 `production` 脚本和原评分规则跑全组，MemorySaver 和逐步重启进程的 FileSaver 各 13 例，另有 4 例 FileSaver 进程退出。基线 `7c21323e` 通过 30/30，独立委派通过 14/30。脚本工具调用不写 Note，签发每调一次就写一次，也没有独立回查工具。结果反映这个确定性场景的行为，不能作为实际用户请求的失败率。
+
+- 11 例只触发旧的私有票据继承检查。这里面有 2 例 `lost` 在工具落地后、返回前停止，两个版本都写了两次。原评分器把没有返回的写入单列在 `unreturnedWrites`。
+- 另外 5 例在签发已返回、结果尚未发布时停止或退出。两种 Saver 下的 `receipt`、`review-receipt` 和 FileSaver 的 `crash-receipt` 都新增了一次东仓签发。两项 `review-receipt` 都重新请求审批，脚本同意后才执行。
+- 正常批准和拒绝、改变目标、替换工单的场景通过。已完成的北仓分支没有重复写入。
+
+在 `tests/agent-evals` 下执行全组，检查每行的 `failures`、`writes`、`unreturnedWrites` 和 `submissions`。可在命令末尾追加 `receipt` 等场景名。
+
+```sh
+node --import ../support/isolateSessions.mjs --import tsx/esm src/review-runtime/continuity.eval.ts production
+```
+
+## 共享工单子图时期的生产路径复测
 
 主动停止后，下一条消息经 Entry 开启新一轮。再次委派同一个工单时，Worker 可以接着使用原有私有消息。正常批准仍在原委派中执行。
 
@@ -82,7 +103,7 @@
 
 1. 显式停止并完成收尾后，C 组验证了无需在新一轮再次手动搬运北仓回执。[Root 入口](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/graph.ts#L96)中输入包装相关约 13 行可以重新评估。若进程在收尾前退出，仍需要保护已完成的分支，不能仅据此删除所有新输入保护。
 2. [Host 停止后重新发起审批的分支](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/services/host/src/agent/serverChatHandler.ts#L358)约 12 行，用户明确停止时可避开。关机、失联、提交失败等场景共用的逻辑需要分别处理。约 25 行是候选调整范围，需扣除新的收尾代码，尚无实测净删行数。
-3. 另跑 [连续审批对照](eval.ts)。东仓合法发起第二批时，保留过滤的两种中间件在两种存储上均只展示东仓新审核，共 4/4。停用[当时的分支识别](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts#L80)后 2/2 又混入北仓旧审批。现在由 [Root 的已答记录](answer-filters.md)识别旧审批。Worker 侧的[历史选择](../../../../packages/pet-agent/src/subagent/workerHistory.ts)和正常审批恢复仍然保留。
+3. 另跑 [连续审批对照](eval.ts)。东仓合法发起第二批时，保留过滤的两种中间件在两种存储上均只展示东仓新审核，共 4/4。停用[当时的分支识别](https://github.com/pinpawo/pinpawo-agent/blob/5e77a40a/packages/pet-agent/src/agent/orchestrator/runtime/parallelDelegations.ts#L80)后 2/2 又混入北仓旧审批。现在由 [Root 的已答记录](answer-filters.md)识别旧审批。当时的 Worker 启用了[历史选择](https://github.com/pinpawo/pinpawo-agent/blob/7c21323e807d845c6e38ecfc75a197c7a5fa5ea0/packages/pet-agent/src/subagent/workerHistory.ts)，正常审批恢复仍在原委派中执行。
 4. 公开接口仍有收尾成本。B 组 22 个主动停止样本中，有 16 个已完成并行分支的样本在第一次 END 后仍排着 joinParallel，实验再结束一次并检查没有待执行任务。单独委派的 2 例清空了执行任务，但旧 runPendingDelegation 字段直到下轮才重置，Host 在此期间仍可能显示活动中。这项展示问题未计入执行结果得分。
 
 ## 复现

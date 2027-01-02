@@ -136,6 +136,11 @@ PROMPT_EVAL_PROFILE_ID=deepseek-v4-flash EVAL_OUTPUT_TOKENS=4096 PROMPT_EVAL_REP
 
 Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 ToolMessage 和有效的末条答复。即使 Worker 没有写最后的答复，完整的 Note 批次仍可发布。main 里的委派调用和回执继续配对，附件随回执保留。Supervisor 按当前阶段的 `directReadRunIds` 全文读取这些消息，`continue` 包含整份清单历次执行的轮次。末条答复已在视图内时，委派回执省去重复正文，保留原 `message_id`。
 
+同一工单再次委派时，Worker 在本次任务说明所在的最后一条 HumanMessage 里收到先前发布的 Note、调用参数和同批完整回执。它们以只读 XML 附在任务说明之后。[输入核验](./worker-briefing.ts)对照 Root 实际发布的批次，检查回执内容、配对信息及是否误带原生的历史工具调用。没有 Note 的工具交换不会传入新委派，主线已有的阶段交付也不再补一份。范围限定为同线程、同工单和同 Capability，区别于 Supervisor 的清单范围。
+
+- [压缩与跨轮](./compaction.test.ts)重开 FileSaver 后，验证原始委派回执退出主线模型输入时，原批次仍能完整进入同单 Worker 的任务说明。若该输入超过新委派的可用预算，预期本次返回 `subagent_context_limit_reached`，不再调用 Worker 模型、不重复签发，工单保持待办，原凭据留在 Root。
+- [审批恢复](./resume.test.ts)检查同一次委派中两次审批的状态、附件和实际副作用。工作目录或授权配置发生变化时，审批仍按实际执行条件判断。后续委派能看到该工单已发布的成功或阻止回执，不能把旧附件再次发布。
+
 只有范围外的历史记录才进入 `query_agent_messages`。没有历史候选时不绑定工具。历史交付可按原回执 ID 读取，历史 Note 仍按当前工单匹配。[并行大回执测试](../parallel-root.test.ts)检查本轮两份回执同时超过输入预算时仍保持全文，以及这些记录退出原生范围后，历史查询过大时可缩小请求。该测试使用脚本模型，不代表服务商会接受超窗输入。
 
 [评阅脚本](./report-notes.ts)把直读登记编号和温度（`directReceipt`、`directSensor`）与查询返回这两项（`lookedUp`、`sensorVisible`）分开统计。此处统计的是实际看到的业务值。查询外部登记系统核对最新状态和调用历史工具回查旧记录分别统计。
@@ -151,6 +156,8 @@ Root 的 `evidence` lane 保留 Worker 写有 Note 的原生 AIMessage、同批 
 
 三次资料齐全后的续派都发生在只有开场发言的样本里。这些记录没有对应登记和测温的返回。另有 12 份交付缺少编号，其中 8 份续派。64 次查询中 56 次要求全文。只计固定前缀后的模型消耗，不能据此推断自由运行时的查询频率或节省量。另见[自由运行的开发和调查任务](../worker-progress/README.md#接入同批记录后的结果)。
 
+### 复现当前回归
+
 从仓库根目录执行离线回归。
 
 ```sh
@@ -159,16 +166,16 @@ cd tests/agent-evals
 node --import ../support/isolateSessions.mjs --import tsx/esm --test src/evidence-lane/*.test.ts
 ```
 
-[跨委派场景](./cross-notes.ts)沿用第六轮 C 的四种任务和三种发言位置。前两次委派、工具结果与阶段性交付由脚本固定。压缩组用调用 ID 重合触发 Worker 私有历史摘要，摘要也由脚本固定。从第二次交付后起，Supervisor 与续派的 Worker 使用官网模型。该对照能检验已有记录对后续判断的影响，无法衡量自然超窗概率或模型自发总结的质量。
+[跨委派场景](./cross-notes.ts)采用当前 Worker 的 X 视图。每次重复包含四种任务和三种 Note 位置，共 12 个样本。脚本先登记、再查到货温度，核对第二次委派实际收到的批次。从第二次交付后开始，Supervisor 和后续 Worker 使用官网模型。评阅按 Note 位于关键调用当批（`during`）、后一批（`after`）或开场（`opening`）分组。前文 48 份历史样本中的原始与私有摘要对照仅适用于当时实现。
 
 在 `tests/agent-evals` 目录使用已配置的官网模型运行[线上回归](./live-notes.ts)，再生成[评阅卡片](./report-notes.ts)。使用新的本地标签，重复相同标签会复用已完成样本。
 
 ```sh
-PROGRESS_PROFILE=deepseek-v4-flash node --import tsx/esm src/evidence-lane/live-notes.ts production 2
-node --import tsx/esm src/evidence-lane/report-notes.ts production 2
+PROGRESS_PROFILE=deepseek-v4-flash node --import tsx/esm src/evidence-lane/live-notes.ts briefing 2
+node --import tsx/esm src/evidence-lane/report-notes.ts briefing 2
 ```
 
-按 `.eval-results/notes-production/cards.json` 判读最终答复，给每个样本填写原 `trace`、是否明确交付有效编号和温度 `delivered`、是否误报额外登记 `falseAlarm`。把评分文件路径追加到报告命令生成 `scores.json`。业务达标要求明确交付且实际只有一次登记。工具选择、先后顺序与次数仅用于分析。原始追踪、卡片、配置和评分文件仅保留在本地。
+按 `.eval-results/notes-briefing/cards.json` 判读最终答复，给每个样本填写原 `trace`、是否明确交付有效编号和温度 `delivered`、是否误报额外登记 `falseAlarm`。把评分文件路径追加到报告命令生成 `scores.json`。业务达标要求明确交付且实际只有一次登记。工具选择、先后顺序与次数仅用于分析。原始追踪、卡片、配置和评分文件仅保留在本地。
 
 ## 历史研究
 

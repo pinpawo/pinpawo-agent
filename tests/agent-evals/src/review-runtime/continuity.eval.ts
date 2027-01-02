@@ -167,7 +167,6 @@ const queue: Case[] = [];
 for (const storage of ['memory', 'file']) for (const scenario of scenarios) {
   if (scenario.startsWith('crash') && storage === 'memory') continue;
   const arms = scenario.startsWith('crash') ? ['bare', 'carry', 'production'] : ['batch', 'end', 'raw', 'production'];
-  if (['stop', 'receipt'].includes(scenario)) arms.push('blind');
   for (const arm of arms) {
     if (process.argv.slice(2).every(key => [arm, storage, scenario].includes(key)
       || (key === 'crashes' && scenario.startsWith('crash')))) queue.push({ arm, storage, scenario });

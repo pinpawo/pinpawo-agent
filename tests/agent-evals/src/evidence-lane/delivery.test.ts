@@ -6,8 +6,10 @@ import { MemorySaver } from '@langchain/langgraph';
 import { getAgentMessageLane, getAgentMessageDelegationId } from '../../../../packages/pet-agent/src/agent/messages';
 import { readCapabilityExecutions } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
+import { readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { runAgent } from '../../../../packages/pet-agent/src/agent/runAgent';
 import { call, compactionHistory, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
+import { assertWorkerBriefing } from './worker-briefing';
 
 const lookup = 'query_agent_messages';
 const goal = 'Issue three independent receipts.';
@@ -137,8 +139,10 @@ test('Root: a new delivery cannot republish an inherited note from a textless de
   assert.equal(first.execution.workItemId, next.execution.workItemId);
   assert.notEqual(first.execution.delegationId, next.execution.delegationId);
   assert.notEqual(first.messageId, next.messageId);
-  const inherited = subagent.inputs.at(-1)!;
-  assert.ok(inherited.some(m => ToolMessage.isInstance(m) && m.text.includes(ledger[0].code!)));
+  const notes = readPublishedNotes(values.messages);
+  assert.equal(notes.length, 1);
+  const briefing = assertWorkerBriefing(subagent.inputs.at(-1)!, notes);
+  assert.deepEqual(briefing.text.match(/WH-[A-F0-9]{8}/g), [ledger[0].code]);
   const published: BaseMessage[] = values.messages.filter(evidence);
   assert.deepEqual(published.map(getAgentMessageDelegationId),
     [first.execution.delegationId, first.execution.delegationId, next.execution.delegationId]);

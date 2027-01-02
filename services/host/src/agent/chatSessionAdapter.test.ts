@@ -32,6 +32,8 @@ function reviewInteractions(event: AgentRuntimeEvent | undefined) {
     : [];
 }
 
+const workerNamespace = ['capability:t1', 'worker-0123456789abcdef01234567:w1'];
+
 function graphChunk(mode: 'updates' | 'values' | 'tools' | 'custom' | 'messages', data: unknown, namespace: string[] = []) {
   return [namespace, mode, data] as const;
 }
@@ -199,12 +201,12 @@ test('runAgentSessionTurn sources tool operations from the root protocol stream,
           toolCallId: 'stream-call',
           name: 'stream_source',
           input: { source: 'stream' },
-        }, ['capability:t1', 'tools:t2']);
+        }, [...workerNamespace, 'tools:t2']);
         yield graphChunk('tools', {
           event: 'on_tool_end',
           toolCallId: 'stream-call',
           name: 'stream_source', output: 'ok',
-        }, ['capability:t1', 'tools:t2']);
+        }, [...workerNamespace, 'tools:t2']);
         yield graphChunk('values', { messages: [new AIMessage('done')] });
       })();
     },
@@ -542,8 +544,7 @@ test('runAgentSessionTurn emits one completed subagent block per child model mes
     },
     stream() {
       return (async function* () {
-        const namespace = ['capability:t1'];
-        yield graphChunk('updates', { model_request: { messages: [new AIMessage({ id: 'child-1', content: '正在整理' })] } }, namespace);
+        yield graphChunk('updates', { model_request: { messages: [new AIMessage({ id: 'child-1', content: '正在整理' })] } }, workerNamespace);
         yield graphChunk('values', { messages: [new AIMessage('done')] });
       })();
     },
@@ -574,7 +575,7 @@ test('runAgentSessionTurn emits one completed subagent block per child model mes
       type: 'subagent.message.completed',
       requestId: 'req-1',
       messageId: 'child-1',
-      namespace: ['capability:t1'],
+      namespace: workerNamespace,
       text: '正在整理',
     }],
   );
@@ -603,7 +604,7 @@ test('runAgentSessionTurn merges subagent_operations announcements through accep
               save_content_writer: { title: '保存报告' },
             },
           },
-        }, ['capability:t1']);
+        }, workerNamespace);
         yield graphChunk('values', { messages: [new AIMessage('done')] });
       })();
     },

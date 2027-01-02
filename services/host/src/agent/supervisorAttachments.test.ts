@@ -368,7 +368,7 @@ test('repeated manual compaction preserves the main delivery and live result ref
   await compact(1);
 });
 
-test('Host continue after reopening FileSaver restores Worker evidence without exposing it in the session', async (t) => {
+test('Host continue after reopening FileSaver leaves unnoted tools and their attachments in the original delegation', async (t) => {
   const threadId = 'plan-worker-after-restart';
   const directory = await mkdtemp(join(tmpdir(), 'pinpawo-worker-restart-'));
   t.after(() => rm(directory, { recursive: true, force: true }));
@@ -438,7 +438,16 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
       delegate(task, 'inspect-report', 'Inspect the report.'),
       new AIMessage('The report still needs verification.'),
     ]),
-    subagent: new ScriptedModel([inspection, new AIMessage(publicDelivery)]),
+    subagent: new ScriptedModel([inspection, messages => {
+      const [request, receipt, attachment] = messages.slice(-3);
+      assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(receipt) && HumanMessage.isInstance(attachment));
+      assert.deepEqual(request.tool_calls, inspection.tool_calls);
+      assert.equal(receipt.tool_call_id, 'inspect-before-restart');
+      assert.equal(receipt.text, privateEvidence);
+      assert.equal(attachment.id, 'inspected-report-file');
+      assert.deepEqual(attachment.content, [{ type: 'file', mimeType: 'application/pdf', data: privateFileData }]);
+      return new AIMessage(publicDelivery);
+    }]),
   }).finally(() => before.releaseHostWriterLease());
   const [firstExecution] = readCapabilityExecutions(first.messages);
   assert.ok(firstExecution);
@@ -497,20 +506,10 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   }
 
   assert.ok(retryInput);
-  const inheritedCalls = retryInput.flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
-    .filter(toolCall => toolCall.name === 'inspect_report');
-  assert.deepEqual(inheritedCalls, inspection.tool_calls);
-  const inheritedReceipts = retryInput.filter((message): message is ToolMessage =>
-    ToolMessage.isInstance(message) && message.name === 'inspect_report');
-  assert.deepEqual(inheritedReceipts.map(receipt => [receipt.tool_call_id, receipt.text]),
-    [['inspect-before-restart', privateEvidence]]);
-  const receiptIndex = retryInput.indexOf(inheritedReceipts[0]);
-  const request = retryInput[receiptIndex - 1];
-  const attachment = retryInput[receiptIndex + 1];
-  assert.ok(AIMessage.isInstance(request) && HumanMessage.isInstance(attachment));
-  assert.deepEqual(request.tool_calls, inspection.tool_calls);
-  assert.equal(attachment.id, 'inspected-report-file');
-  assert.deepEqual(attachment.content, [{ type: 'file', mimeType: 'application/pdf', data: privateFileData }]);
+  const inherited = JSON.stringify(retryInput);
+  for (const marker of [privateEvidence, privateFileData, 'inspect-before-restart', 'inspected-report-file']) {
+    assert.equal(inherited.includes(marker), false);
+  }
   assert.equal(inspections, 1);
   assert.equal(second.events.some(event => event.type === 'operation' && event.operation.source?.toolName === 'inspect_report'), false);
   assert.equal(JSON.stringify(second.events).includes(privateEvidence), false);
@@ -525,13 +524,13 @@ test('Host continue after reopening FileSaver restores Worker evidence without e
   const workerNamespaces = turns.map(([events, expected]) => {
     const texts = events.filter(event => event.type === 'subagent.message.completed');
     assert.deepEqual(texts.map(event => event.text), [expected]);
-    const [capability, workItemScope, ...descendants] = texts[0].namespace;
-    assert.equal(capability, 'capability');
-    assert.match(workItemScope, /^worker-[0-9a-f]{24}$/);
+    const [capability, worker, ...descendants] = texts[0].namespace;
+    assert.match(capability, /^capability:.+$/);
+    assert.match(worker, /^worker-[0-9a-f]{24}:.+$/);
     assert.deepEqual(descendants, []);
     assert.equal(JSON.stringify(texts).includes(privateFileData), false);
-    return workItemScope;
+    return worker;
   });
-  assert.equal(workerNamespaces[0], workerNamespaces[1]);
+  assert.notEqual(workerNamespaces[0], workerNamespaces[1]);
   assert.equal(second.currentPlan?.items[0]?.status, 'completed');
 });

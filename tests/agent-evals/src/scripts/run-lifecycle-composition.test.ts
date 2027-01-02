@@ -140,24 +140,32 @@ test('lifecycle runner grades final public output and actual Worker operations t
   assert.equal(result.diagnostics[0].passed, true, result.diagnostics[0].details);
 });
 
-test('first Worker requests expose a private tool pair on a retry and clear it on the next work item', async () => {
+test('a retry inherits its published Note in the briefing without replaying a private pair or leaking to another item', async () => {
   const testCase = orchestratorLifecycleCompositionDataset.cases.find(({ name }) => name === 'single-task-completion')!;
   const tasks = [
     { capability: 'workspace_analysis', objective: 'Check the Node version and CI build command.' },
     { capability: 'workspace_analysis', objective: 'Check the configured deployment region.' },
   ];
+  const note = 'Check package engines before comparing CI.';
+  const initialInputs: BaseMessage[][] = [];
   const subjectModel = new ScriptedModel([
     toolCall('plan_request', { goal: testCase.input.turns[0].userMessage }, 'entry'),
     toolCall('update_plan', { add: tasks }, 'plan'),
     messages => toolCall('delegate_capability', { item: visibleItems(messages)[0].id }, 'first'),
-    toolCall('read_fixture_file', { path: 'package.json' }, 'package'),
+    new AIMessage({ content: note, tool_calls: toolCall('read_fixture_file', { path: 'package.json' }, 'package').tool_calls }),
     new AIMessage('Node 24.x. The workflow build command still needs checking.'),
     messages => toolCall('delegate_capability', { item: visibleItems(messages)[0].id, briefing: 'Use the Node finding and check the workflow.' }, 'retry'),
-    toolCall('read_fixture_file', { path: '.github/workflows/release.yml' }, 'workflow'),
+    messages => {
+      initialInputs.push(messages);
+      return toolCall('read_fixture_file', { path: '.github/workflows/release.yml' }, 'workflow');
+    },
     new AIMessage('CI uses Node 24 and runs npm run build.'),
     messages => toolCall('update_plan', { complete: [visibleItems(messages)[0].id] }, 'accept-a'),
     messages => toolCall('delegate_capability', { item: visibleItems(messages)[1].id }, 'next'),
-    toolCall('read_fixture_file', { path: 'deploy/release.json' }, 'region'),
+    messages => {
+      initialInputs.push(messages);
+      return toolCall('read_fixture_file', { path: 'deploy/release.json' }, 'region');
+    },
     new AIMessage('The region is null.'),
     messages => toolCall('update_plan', { complete: [visibleItems(messages)[1].id] }, 'accept-b'),
     new AIMessage('CI builds on Node 24 with npm run build. The deployment region is not pinned.'),
@@ -178,7 +186,14 @@ test('first Worker requests expose a private tool pair on a retry and clear it o
   const requestsFor = (id: string) => turn.modelRequests.filter(request => request.role === 'worker' && request.delegationId === id);
   const originalPair = requestsFor(first.delegationId).at(-1)?.privateToolPairs.find(pair => pair.toolCallId === 'package');
   assert.ok(originalPair?.requestMessageId && originalPair.resultMessageId, 'The original Worker input contains the package tool call and result.');
-  assert.deepEqual(requestsFor(retry.delegationId)[0]?.privateToolPairs, [originalPair]);
+  const [sameItem, otherItem] = initialInputs;
+  const packageResult = turn.operations[0].result;
+  assert.ok(packageResult);
+  for (const marker of [note, packageResult]) {
+    assert.ok(sameItem.at(-1)?.text.includes(marker));
+    assert.ok(!otherItem.some(message => message.text.includes(marker)));
+  }
+  assert.deepEqual(requestsFor(retry.delegationId)[0]?.privateToolPairs, []);
   assert.deepEqual(requestsFor(next.delegationId)[0]?.privateToolPairs, []);
   assert.deepEqual(turn.operations.map(op => op.target), ['package.json', '.github/workflows/release.yml', 'deploy/release.json']);
   assert.ok(turn.modelRequests.filter(request => request.role !== 'worker').every(request => !request.privateToolPairs.length));

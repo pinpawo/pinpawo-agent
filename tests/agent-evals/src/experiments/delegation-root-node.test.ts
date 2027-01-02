@@ -260,7 +260,7 @@ test('Root tool can invoke the unchanged production Capability executor and stre
   });
   let streamedText = '';
   for await (const event of run) {
-    if (event.method === 'messages' && event.params.namespace?.[0] === 'capability') {
+    if (event.method === 'messages' && event.params.namespace?.[0]?.startsWith('capability:')) {
       const block = finishedText.safeParse(event.params.data);
       if (block.success) streamedText += block.data.content.text;
     }

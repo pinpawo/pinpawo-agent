@@ -25,7 +25,7 @@ function step() {
 }
 
 for (const repair of [false, true]) {
-  test('Silent tool call: ' + (repair ? 'recover an omitted receipt without issuing again' : 'deliver without a lookup'), async () => {
+  test('Silent tool call: ' + (repair ? 'an omitted receipt cannot be recovered from an unpublished result' : 'deliver without a lookup'), async () => {
     const threadId = randomUUID();
     const ledger: Effect[] = [];
     const privateText = randomUUID();
@@ -44,6 +44,12 @@ for (const repair of [false, true]) {
         const response = await super._generate(messages);
         if (response.generations[0].message.tool_calls?.length || response.generations[0].text) return response;
         const receipt = messages.find(m => ToolMessage.isInstance(m) && m.name === 'issue_west');
+        if (repair) {
+          assert.equal(receipt, undefined);
+          assert.ok(!messages.some(m => m.text.includes(privateText) || m.text.includes(ledger[0].code!)));
+          const text = 'No receipt available.';
+          return { generations: [{ message: new AIMessage(text), text }] };
+        }
         assert.ok(receipt && receipt.text.includes(privateText));
         const [code] = codes(receipt.text);
         return { generations: [{ message: new AIMessage(code), text: code }] };
@@ -57,7 +63,7 @@ for (const repair of [false, true]) {
     } });
     const result = await runAgent(graph, { threadId, messages: [new HumanMessage(goal)] }, { registry });
     assert.equal(ledger.length, 1);
-    assert.equal(result.reply, ledger[0].code);
+    assert.equal(result.reply, repair ? 'No receipt available.' : ledger[0].code);
     assert.ok(!act.inputs.flat().some(m => m.name === query || m.text.includes(privateText)));
     const { values } = await graph.getState({ configurable: { thread_id: threadId, registry } });
     const records: BaseMessage[] = values.messages.filter(evidence);
@@ -66,7 +72,7 @@ for (const repair of [false, true]) {
     assert.deepEqual(records.map(m => m.text), cards.map(c => c.card.delivery));
     assert.deepEqual(cards[0].card.deliverables, [{ uri: 'artifact://test/west/1' }]);
     assert.ok(!JSON.stringify(cards).includes(privateText));
-    assert.equal(cards.at(-1)!.card.delivery, ledger[0].code);
+    assert.equal(cards.at(-1)!.card.delivery, result.reply);
     if (repair) {
       assert.ok(!JSON.stringify(act.inputs[2]).includes(ledger[0].code!));
       assert.ok(!JSON.stringify(cards[0]).includes(ledger[0].code!));
@@ -104,6 +110,9 @@ test('Supervisor sees progress across both delegations while the public reply ex
   assert.equal(record.scope.delegationId, ledger[0].delegationId);
   assert.equal(record.message.content, natural);
   assert.ok(record.results[0].content.includes(ledger[0].code!));
+  const next = subagent.inputs.at(-1)!;
+  assert.ok(next.some(m => HumanMessage.isInstance(m) && m.text.includes(natural) && m.text.includes(ledger[0].code!)));
+  assert.ok(!next.some(m => ToolMessage.isInstance(m) && m.name === 'issue_west'));
   for (const input of act.inputs.slice(2)) assert.deepEqual(readPublishedNotes(input), [record]);
   assert.ok(!JSON.stringify([records, act.inputs]).includes('private thoughts'));
   await invoke('Thanks.');

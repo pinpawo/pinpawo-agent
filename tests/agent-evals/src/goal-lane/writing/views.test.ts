@@ -17,8 +17,10 @@ test('Entry and Worker history stay scoped across correction and compacted conti
   const act = new Script([...turns.flatMap(t => [
     call('update_plan', { add: [{ capability: 'north', objective: t.task }] }), dispatch('north'), new AIMessage('reply'),
   ]), dispatch('north'), new AIMessage('reply')]);
+  const note = 'Record the issued permit.';
   const subagent = new Script([...turns.slice(0, -1).map(() => new AIMessage('done')),
-    call('issue_north'), new AIMessage('done'), new AIMessage('resumed')]);
+    new AIMessage({ content: note, tool_calls: call('issue_north').tool_calls }),
+    new AIMessage('done'), new AIMessage('resumed')]);
   const observe = new Script([new AIMessage('summary')]);
   const graph = createOrchestratorGraph({ checkpoint: new MemorySaver(), models: { answer, act, subagent, observe },
     contextWindowTokens: 12_000, subagentContextWindowTokens: 128_000 });
@@ -60,8 +62,12 @@ test('Entry and Worker history stay scoped across correction and compacted conti
   for (const input of act.inputs.slice(-2)) assert.deepEqual(goalRuns(input), []);
   const resumed = subagent.inputs.at(-1)!;
   assert.deepEqual(goalRuns(resumed), expected);
-  const receipts = resumed.filter(m => lane(m) === 'capability:north' && ToolMessage.isInstance(m));
-  assert.deepEqual(receipts.map(m => meta(m).runId), [last.input.runId]);
+  const issued = worker.find(m => ToolMessage.isInstance(m) && m.name === 'issue_north');
+  assert.ok(issued && ToolMessage.isInstance(issued) && meta(issued).runId === last.input.runId);
+  assert.ok(!resumed.some(m => lane(m) === 'capability:north' || lane(m) === 'evidence'));
+  const nextBriefing = resumed.at(-1)!;
+  assert.equal(meta(nextBriefing).source, 'delegation_briefing');
+  for (const marker of [note, issued.tool_call_id, issued.text]) assert.ok(nextBriefing.text.includes(marker));
 });
 
 test('writing and fixed replay preserve the saved body and show each goal once after compaction', async () => {

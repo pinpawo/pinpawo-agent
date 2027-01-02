@@ -15,7 +15,7 @@ registerHooks({
     if (context.parentURL?.endsWith('/subagent/createSubagent.ts') && name === './budgetMiddleware') {
       return { url: new URL('./budget.ts', import.meta.url).href, shortCircuit: true };
     }
-    if (context.parentURL?.endsWith('/subagent/createSubagent.ts') && name === './workerHistory') {
+    if (context.parentURL?.endsWith('/runtime/executeSelectedWork.ts') && name === '../capabilityExecution') {
       return { url: new URL('./carry.ts', import.meta.url).href, shortCircuit: true };
     }
     return next(name, context);

@@ -1,9 +1,10 @@
+import { recordedLane } from './history';
 import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import {
-  getAgentMessageDelegationScope, queryAgentMessages, toolProtocolSafeMessages,
+  getAgentMessageDelegationScope, toolProtocolSafeMessages,
 } from '../../../../packages/pet-agent/src/agent/messages';
 
 export type Arm = 'A' | 'B' | 'C' | 'D';
@@ -11,7 +12,7 @@ export type Arm = 'A' | 'B' | 'C' | 'D';
 // Only the current model-visible view. Never reopen a child's state or promote
 // summary text, a delegated result, or an unreturned call to a tool receipt.
 export function candidates(messages: BaseMessage[], current: string, lane: `capability:${string}`) {
-  const rows = toolProtocolSafeMessages(queryAgentMessages(messages).workerHistory(lane).select().messages);
+  const rows = toolProtocolSafeMessages(recordedLane(messages, lane));
   let index = 0;
   return rows.flatMap((m, i) => {
     if (!AIMessage.isInstance(m)) return [];

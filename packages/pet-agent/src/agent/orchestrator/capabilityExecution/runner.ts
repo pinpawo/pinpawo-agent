@@ -3,7 +3,7 @@ import { createSubagent } from '../../../subagent/createSubagent';
 import { getAgentRuntimeContext } from '../../../runtime/context';
 import type { SubagentRunInput } from '../../../types/subagent';
 import { collectWorkerEvidence } from '../../messages/evidence';
-import { selectCapabilityMessages } from '../messageViews';
+import { selectCapabilityMessages, withWorkerEvidence } from '../messageViews';
 import { collectToolkitOperations, resolveToolkitExecution } from '../subagentDispatch';
 import { emitRuntimeEventToStreamWriter } from '../../../utils/streamWriterEvents';
 import { createToolAuthorizationRecorder } from '../runtime/authorization';
@@ -117,7 +117,7 @@ export function createCapabilityExecutor(options: CapabilityExecutionOptions) {
       ],
       operations: collectToolkitOperations(usedResolvedToolkitExecution.toolkits),
       messages,
-      delegation: { scope, modelHistory, briefing },
+      delegation: { scope, modelHistory, briefing: withWorkerEvidence(briefing, input, threadId) },
       maxIterations: CAPABILITY_SUBAGENT_MAX_ITERATIONS,
       contextWindowTokens: subagentContextWindowTokens,
       generationReserveTokens: subagentGenerationReserveTokens,

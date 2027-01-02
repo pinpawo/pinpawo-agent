@@ -25,7 +25,7 @@ Root keeps main messages, Entry routing, accepted goals, Supervisor work and pub
 internal messages stay in the child graph; with a configured checkpointer, they
 use its child namespace. Root receives the paired `delegate_capability` tool result
 and [selected Worker messages](delegation-announces.md). A new delegation starts a fresh execution and
-may inherit its own work item's private history. See
+can read published note batches for the same work item. See
 [execution records](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)
 and the [state and handoff design](../../design/agent-runtime/run-scoped-supervisor-session.md).
 
@@ -209,7 +209,8 @@ summary also covers the main receipt, Supervisor may lack the original text.
 
 Changes to the working directory or authorization generation do not filter
 either source. Queries never replay calls, republish files or change acceptance.
-Entry and Worker views exclude Root's `evidence` lane. The SDK result excludes
+Entry excludes Root's `evidence` lane. The Worker briefing includes selected
+note batches as read-only data. The SDK result excludes
 that lane and Supervisor working messages because query arguments can repeat private text.
 
 Filters combine `kind` (`delivery` or `progress`), `capability`, `work_item_id`,
@@ -245,7 +246,7 @@ instructions and Capability instructions. It exposes only the tools in the
 compiled Capability and forwards the parent runtime context and cancellation.
 The model sees all retained goals in conversation order. Each appears once
 as read-only `run_user_request` context marked with its origin. The task briefing
-contains only the current task and briefing. The selected history must have
+contains the current task, briefing and any matching evidence. The selected history must have
 stable message IDs. Root retains the original dispatches. The Worker and Entry
 render each earlier run's paired result and status as `previous_execution` data.
 Current-run pairs and the Worker's own tools keep their native protocol.
@@ -255,23 +256,23 @@ still reserves call IDs from the selected main records when checking new calls.
 The Root `capability` node executes each selected item directly. A single
 handoff enters this node once. Parallel dispatch sends one `Send` per item to
 the same node. The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWork.ts)
-uses the work item, capability, thread, working directory and authorization
-generation to select a child namespace. The [Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts)
-prepares the messages, Toolkit fields and model-call budget once per
-delegation. It starts the first delegation directly. For each later delegation,
-`getState` supplies the previous checkpoint. The Worker forks from its ID with
-`updateState(config, fresh, START)` and calls `invoke(null, branchConfig)`
-with the new ID. Approval resumes use the same branch, preserving its
-[Toolkit state](../../design/toolkits/execution-state.md),
-model-call count and messages.
+fixes the task name and review scope for approval recovery. Each delegation
+uses an independent invocation of the [Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts)
+subgraph with the parent's checkpointer. Approval resumes preserve the
+[Toolkit state](../../design/toolkits/execution-state.md), model-call count
+and messages within that invocation.
 
-The Worker selects [private history](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
-from earlier branches of the same work item by capability lane. It skips
-old gap notices, budget notices and guard stops. A successful summary
-already replaces the records it covers in that branch.
+The [briefing](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
+includes complete published note batches from previous delegations with the
+same thread, work item ID and capability. The executor reads the original
+evidence lane independently of main compaction and Supervisor's run selection.
+One `worker_evidence` XML block follows the task in the same human message.
+The note, calls, arguments and paired results appear in full as read-only data.
+They never enter the new tool loop as native calls. A standalone final report
+remains available through the main receipt view.
 
-`Overwrite` initializes `messages` with the rendered Root view, private
-history and current briefing, bypassing the [message reducer](../../../packages/pet-agent/src/agent/messages/worker.ts).
+`Overwrite` initializes `messages` with the rendered Root view and this
+briefing, bypassing the [message reducer](../../../packages/pet-agent/src/agent/messages/worker.ts).
 The briefing carries the delegation ID but has no Worker lane. The reducer
 tags new messages with the current lane, run and delegation. Replacements
 retain the original ownership. Delivery and usage count only messages
@@ -282,20 +283,10 @@ encourages a note alongside a key tool call. Notes are optional. The Worker
 reports results and key evidence in its final text. The [Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
 reads the selected Toolkits' results when the Worker returns.
 
-If private history would push the initial request to the handoff threshold,
-the [Worker](../../../packages/pet-agent/src/subagent/workerHistory.ts) can
-summarize it before starting the branch. The [summarizer](../../../packages/pet-agent/src/subagent/workerSummary.ts)
-uses the Worker model without tools and processes oversized text in order.
-`deferredWorkerHistory` keeps earlier briefings outside the model input until
-a successful summary covers their records.
-
-Originals remain in earlier snapshots. If summarization fails or history
-cannot fit, `deferredWorkerHistory.retryFrom` records the source checkpoint ID.
-The next delegation follows these IDs across consecutive failures to recover
-the omitted records and combine them with later work. A summary or gap notice
-precedes the briefing if it fits. An oversized gap notice stays outside the
-model input solely to account for this delegation's summary usage.
-Tool rounds and approval resumes never repeat history preparation.
+The Worker prepares the view at delegation start. Subsequent tool rounds
+append messages. A new delegation never opens an earlier Worker checkpoint
+or requests a private summary. An interrupted tool result that never reached
+Root can therefore be missing on retry, even if the tool already took effect.
 
 ## 7. Current node: answer
 

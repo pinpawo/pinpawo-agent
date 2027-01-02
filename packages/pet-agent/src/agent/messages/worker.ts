@@ -14,7 +14,7 @@ export function workerMessages(scope: DelegationMessageScope) {
       for (const [index, message] of merged.entries()) {
         const prior = original.get(message.id);
         if (prior === message) continue;
-        // Overwrite initializes the branch outside this reducer. Replacements
+        // Overwrite initializes the input outside this reducer. Replacements
         // retain their original owner, including no owner for Root and briefing.
         const delegation = prior ? getAgentMessageDelegationScope(prior) : scope;
         if (!delegation) continue;

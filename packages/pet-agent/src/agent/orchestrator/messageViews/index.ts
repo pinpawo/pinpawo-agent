@@ -8,7 +8,7 @@ import { boundaryExecutionRunIds } from './supervisorBoundary';
 import { supervisorEntryExamples } from './supervisorEntry';
 import { supervisorEvidence, supervisorHistory, supervisorReceipts } from './supervisorEvidence';
 
-export { selectCapabilityMessages, selectWorkerHistory } from './capability';
+export { selectCapabilityMessages, withWorkerEvidence } from './capability';
 export { selectEntryAnswerMessages } from './entryAnswer';
 export type { MessageViewDiagnostics } from './selection';
 

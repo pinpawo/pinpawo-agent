@@ -23,6 +23,7 @@ import { FileSaver } from '../../../../services/host/src/fileSaver';
 import { parallelFixture, type Effect } from '../parallel-fixture';
 import { call, dispatch, Script } from '../queue-root-fixture';
 import { serverTurn } from '../review-runtime/answer-host';
+import { assertWorkerBriefing } from './worker-briefing';
 
 const goal = 'Issue one north and two east permits.';
 const issue = (desk: string) => new AIMessage({
@@ -158,10 +159,14 @@ for (const [path, change, parallel, expectedOutcomes] of [
     assert.deepEqual(readReplyDeliverables(continued.messages.at(-1)), []);
     assert.equal(followUp.workItemId, original.workItemId);
     assert.notEqual(followUp.delegationId, eastId);
-    assert.equal(east.inputs.at(-1)!.find(m => ToolMessage.isInstance(m) && m.name === location.name)?.text, read);
     const published = readPublishedNotes(messages);
     assert.equal(published.length, 4);
-    const receipts = published.filter(r => r.scope.delegationId === eastId).flatMap(r => r.results);
+    const eastNotes = published.filter(r => r.scope.delegationId === eastId);
+    const receipts = eastNotes.flatMap(r => r.results);
+    const retry = east.inputs.at(-1)!;
+    assertWorkerBriefing(retry, eastNotes);
+    assert.deepEqual(codes(retry.map(m => m.text)), ledger.slice(1).map(e => e.code).sort());
+    assert.deepEqual(readPublishedNotes(continued.messages), published);
     assert.deepEqual(receipts.map(r => [r.name, r.tool_call_id, r.status, r.content]),
       privateResults.map(m => [m.name, m.tool_call_id, m.status, m.text]));
     assert.deepEqual(codes(published.flatMap(r => r.results.map(t => t.content))), ledger.map(e => e.code).sort());

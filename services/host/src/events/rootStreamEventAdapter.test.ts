@@ -96,8 +96,8 @@ test('live and reloaded calls ignore same-ID receipts from other runs, lanes and
 });
 
 test('Capability progress uses committed child messages and native tool events', async () => {
-  const child = ['capability:invocation'];
-  const worker = ['capability', 'worker-0123456789abcdef01234567'];
+  const child = ['capability:first', 'worker-0123456789abcdef01234567:one'];
+  const worker = ['capability:second', 'worker-0123456789abcdef01234567:two'];
   const toolkit = [...child, 'tools:step'];
   const workerTools = [...worker, 'tools:step'];
   const previous = new AIMessage({ id: 'old-child', content: 'Previous output' });
@@ -115,12 +115,12 @@ test('Capability progress uses committed child messages and native tool events',
     yield [worker, 'updates', { tools: { messages: [previous] } }];
     yield [worker, 'values', { messages: [previous] }];
     yield [worker, 'updates', { model_request: { messages: [previous] }, __metadata__: { cached: true } }];
-    for (const other of [toolkit, workerTools, [...workerTools, 'nested:step'], ['capability'],
-      ['capability', 'worker-private'], ['runSupervisor:root', worker[1]]]) {
+    for (const other of [toolkit, workerTools, [...workerTools, 'nested:step'], [worker[0]],
+      [worker[0], 'worker-private:step'], ['runSupervisor:root', worker[1]]]) {
       yield [other, 'updates', { model_request: { messages: [previous] } }];
     }
-    for (const other of [worker, ['capability', 'tools:private'], ['capability', 'worker-private', 'tools:step'],
-      ['runSupervisor:root', worker[1], 'tools:step']]) {
+    for (const other of [worker, [worker[0], 'tools:private'], [worker[0], 'worker-private:step', 'tools:step'],
+      [...worker, 'model_request:step'], ['runSupervisor:root', worker[1], 'tools:step']]) {
       yield [other, 'tools', { event: 'on_tool_end', name: 'internal' }];
     }
     yield [toolkit, 'tools', { event: 'on_tool_end', ...operation, output: 'ok' }];
@@ -149,7 +149,7 @@ test('tool progress uses the Session event sink and superseded turns drain witho
   let current = true;
   let drained = false;
   let projectedTools = 0;
-  const namespace = ['capability:invocation', 'tools:step'];
+  const namespace = ['capability:invocation', 'worker-0123456789abcdef01234567:one', 'tools:step'];
   async function* chunks(): AsyncGenerator<RootGraphChunk> {
     yield [namespace, 'tools', { event: 'on_tool_start', name: 'probe' }];
     current = false;

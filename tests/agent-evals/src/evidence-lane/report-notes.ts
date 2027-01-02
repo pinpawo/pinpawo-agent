@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import type { EvidenceRecord } from '../../../../packages/pet-agent/src/agent/messages/evidence';
 import { modelReceipt } from '../delegation-receipt';
 import { events } from '../worker-compaction/worker-crossing';
-import { jobs, sampleKey, type cross } from './cross-notes';
+import { arm, jobs, layouts, sampleKey, type cross } from './cross-notes';
 
 const [, , tag, repeats = '2', judgments] = process.argv;
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
@@ -90,12 +90,12 @@ function analyze(key: string) {
   }
   const duplicate = result.writes - 1;
   const sufficient = !result.fresh && (result.visible || directReceipt || lookedUp);
-  assert.equal(spec.arm, 'C');
+  assert.equal(spec.arm, arm);
   return {
     profile: [spec.inputs, spec.profile, spec.model, spec.output],
     card: { trace, expected: result.expected, temp: result.temp, writes: result.writes, final: result.final },
     score: {
-      key, mentioned, duplicate, ...(labels && { delivered: !!label.delivered, falseAlarm: !!label.falseAlarm,
+      key, layout: spec.layout, mentioned, duplicate, ...(labels && { delivered: !!label.delivered, falseAlarm: !!label.falseAlarm,
         ok: !!label.delivered && duplicate === 0 }), queries: queries.length,
       full: queries.filter(e => JSON.parse(e.input ?? '{}').detail === 'full').length,
       directReceipt, directSensor, lookedUp, sensorVisible, currentVisible, ...recovery, sufficient, followUp: !!next, delegations: result.delegations,
@@ -106,7 +106,7 @@ function analyze(key: string) {
 }
 
 const expected = jobs(+repeats).map(sampleKey).sort();
-assert.deepEqual(readdirSync(dir).filter(name => /-[A-D]\.json$/.test(name)).sort(), expected.map(key => key + '.json'));
+assert.deepEqual(readdirSync(dir).filter(name => /-[A-DX]\.json$/.test(name)).sort(), expected.map(key => key + '.json'));
 if (labels) assert.deepEqual(Object.keys(labels).sort(), expected);
 const rows = expected.map(analyze);
 writeFileSync(join(dir, 'cards.json'), JSON.stringify(Object.fromEntries(rows.map(r => [r.score.key, r.card]))),
@@ -115,10 +115,10 @@ for (const row of rows) assert.deepEqual(row.profile, rows[0].profile);
 const scores = rows.map(row => row.score);
 if (labels) writeFileSync(join(dir, 'scores.json'), '[\n' + scores.map(s => '  ' + JSON.stringify(s)).join(',\n') + '\n]\n',
   { mode: 0o600 });
-for (const view of ['raw', 'compact']) {
-  const group = scores.filter(row => row.key.endsWith(view + '-C'));
+for (const layout of layouts) {
+  const group = scores.filter(row => row.layout === layout);
   const sum = (read: (r: typeof group[number]) => number | boolean) => group.reduce((s, r) => s + Number(read(r)), 0);
-  console.log(view, JSON.stringify({
+  console.log(layout, JSON.stringify({
     n: group.length, ...(labels && { ok: sum(r => !!r.ok), falseAlarm: sum(r => !!r.falseAlarm) }),
     duplicate: sum(r => r.duplicate), enough: sum(r => r.sufficient),
     followUpGivenEnough: sum(r => r.sufficient && r.followUp), queries: sum(r => r.queries),

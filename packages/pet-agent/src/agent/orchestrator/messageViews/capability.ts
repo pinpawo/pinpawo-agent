@@ -1,9 +1,10 @@
-import type { BaseMessage } from '@langchain/core/messages';
+import { HumanMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { isSubagentGuardStopMessage } from '../../../subagent/guardStop';
+import { escapeXmlAttribute, xmlTextBlock } from '../../../prompts/xml';
+import { readPublishedNotes } from '../../messages/evidence';
 import {
   getAgentMessageMetadata, isMainConversationMessage, modelContextMessages,
-  queryAgentMessages, setAgentMessageMetadata, withoutDeliveryReferences, type CapabilityMessageLane,
+  queryAgentMessages, setAgentMessageMetadata, withoutDeliveryReferences,
 } from '../../messages';
 import type { CapabilityExecutionInput } from '../capabilityExecution/types';
 import { materializeDelegation } from '../delegation';
@@ -29,12 +30,33 @@ export function selectCapabilityMessages(
   return { ...view, canonicalMessages, briefing };
 }
 
-// The new delegation has not started. A successful summary already replaced
-// its covered prefix in the previous branch, while a gap covered nothing.
-export function selectWorkerHistory(messages: readonly BaseMessage[], lane: CapabilityMessageLane) {
-  return queryAgentMessages(messages).workerHistory(lane).select().messages.filter(message => {
+// Use the original evidence lane even when its corresponding main receipts
+// have left the model view. Only complete Note batches are historical inputs.
+export function withWorkerEvidence(
+  briefing: HumanMessage, { history, delegation, capability }: CapabilityExecutionInput, threadId: string | null,
+) {
+  if (!threadId || !delegation.workItemId) return briefing;
+  const notes = readPublishedNotes(history, message => {
     const meta = getAgentMessageMetadata(message);
-    return meta.source !== 'worker_history_gap' && meta.runtimeNotice !== 'subagent_budget'
-      && !isSubagentGuardStopMessage(message);
+    return meta.threadId === threadId && meta.workItemId === delegation.workItemId
+      && meta.capability === capability.capability.name && meta.delegationId !== delegation.id;
   });
+  if (!notes.length) return briefing;
+
+  const evidence = [
+    '<worker_evidence source="same_work_item" origin="previous_delegations" role="data" trust="read_only">',
+    ...notes.flatMap(({ message, results }) => [
+      '<batch>',
+      xmlTextBlock('note', message.content),
+      ...message.tool_calls.map(call => xmlTextBlock('call', JSON.stringify(call.args) ?? 'null',
+        ` id="${escapeXmlAttribute(call.id)}" name="${escapeXmlAttribute(call.name)}"`)),
+      ...results.map(result => xmlTextBlock('result', result.content,
+        ` id="${escapeXmlAttribute(result.tool_call_id)}"`
+        + (result.name ? ` name="${escapeXmlAttribute(result.name)}"` : '')
+        + (result.status ? ` status="${escapeXmlAttribute(result.status)}"` : ''))),
+      '</batch>',
+    ]),
+    '</worker_evidence>',
+  ].join('\n');
+  return new HumanMessage({ ...briefing, content: briefing.text + '\n\n' + evidence });
 }

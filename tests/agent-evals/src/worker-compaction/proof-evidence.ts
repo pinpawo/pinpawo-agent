@@ -1,3 +1,4 @@
+import { recordedLane } from './history';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -33,7 +34,7 @@ export function executionRecords(cut: Sample, delegationId?: string) {
     assert.ok(scope);
     return setAgentMessageDelegationScope(m, scope);
   });
-  const lane = queryAgentMessages(history).workerHistory(current.lane).select().messages;
+  const lane = recordedLane(history, current.lane);
   const data = new Map(cut.actions.filter(e => e.event === 'tool.start').map(e => [e.toolCallId, e]));
   const ends = new Map(cut.actions.filter(e => e.event === 'tool.end').map(e => [e.id, e.output]));
   const seen = new Set<string>();

@@ -135,11 +135,13 @@ test('implicit and explicit continuation share the item but expose different goa
     assert.ok(!JSON.stringify([entry, input]).includes(original));
     assert.ok(worker.some(m => m.text.includes(original)));
     assert.equal(input.some(m => m.text.includes(revised)), index === 1);
-    const inherited = worker.filter(lane('capability:north'));
-    assert.deepEqual(inherited.map(getAgentMessageRunId), [first.runId, second.runId].slice(0, index + 1));
+    assert.deepEqual(worker.filter(lane('capability:north')), []);
+    assert.deepEqual(worker.filter(lane('evidence')), []);
     const at = worker.findIndex(m => m.id === user.id);
-    assert.ok(at >= 0 && at < worker.indexOf(inherited[0]));
-    assert.ok(isDelegationBriefingMessage(worker.at(-1)!));
+    assert.ok(at >= 0 && at < worker.length - 1);
+    const briefing = worker.at(-1)!;
+    assert.ok(isDelegationBriefingMessage(briefing));
+    for (const receipt of prior) assert.ok(!briefing.text.includes(JSON.parse(receipt.text).delivery.text));
     assert.equal(worker.filter(isDelegationBriefingMessage).length, 1);
   }
 });

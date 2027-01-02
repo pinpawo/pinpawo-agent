@@ -636,6 +636,26 @@ test('Entry retries bound routes with the provider IDs and publishes only the su
   }
 });
 
+test('empty message IDs keep the failed Entry route paired and the reply last on reload', async () => {
+  const route = new AIMessage({ id: '', content: '', tool_calls: [{ name: 'continue', id: 'same', args: {} }] });
+  const reply = new AIMessage({ id: '', content: 'No work pending.' });
+  const { graph, seen, requests } = routingScript([route, reply]);
+  const config = invokeConfig();
+  await graph.invoke(buildOrchestratorRunInput([new HumanMessage('Resume.')]), config);
+  const messages: BaseMessage[] = (await graph.getState(config)).values.messages;
+  const [request, receipt, answer] = messages.slice(-3);
+  assert.ok(AIMessage.isInstance(request) && ToolMessage.isInstance(receipt) && AIMessage.isInstance(answer));
+  assert.equal(request.tool_calls?.[0].id, 'same');
+  assert.equal(receipt.tool_call_id, 'same');
+  assert.equal(receipt.status, 'error');
+  assert.equal(answer.text, reply.text);
+  assert.ok(request.id && answer.id && request.id !== answer.id);
+  assert.equal(route.id, '');
+  assert.equal(reply.id, '');
+  assert.equal(seen.length, 2);
+  assert.deepEqual(requests, []);
+});
+
 test('cancelling an Entry tool at start does not retry the model or hand off', async () => {
   const controller = new AbortController();
   const { graph, seen, requests } = routingScript([new AIMessage({

@@ -237,6 +237,17 @@ for (const count of [1, 2]) {
   });
 }
 
+test('Supervisor dispatches both parallel calls when the provider returns an empty message ID', async () => {
+  const { executor, output } = await run([
+    createPair(),
+    messages => new AIMessage({ id: '', content: '', tool_calls: pair(messages).tool_calls }),
+    new AIMessage('Done.'),
+  ], new RecoveryModel([new AIMessage('First.'), new AIMessage('Second.')]));
+  assert.equal(executor.inputs.length, 2);
+  assert.deepEqual(readCapabilityExecutions(output.messages).map(e => e.call.id), ['call-0', 'call-1']);
+  assert.equal(output.messages.at(-1)?.text, 'Done.');
+});
+
 test('identical delegations sharing a call ID in one response hand off exactly once', async () => {
   const { output, executor } = await run([
     createPair(),

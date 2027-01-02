@@ -36,7 +36,10 @@ function ensureNewMessageId(
   history: readonly BaseMessage[],
   rootMessageIds?: ReadonlySet<string>,
 ): AIMessage {
-  if (!reply.id || (!rootMessageIds?.has(reply.id) && !history.some(message => message.id === reply.id))) return reply;
+  // LangGraph fills missing IDs but treats an empty string as a replacement key.
+  const id = reply.id;
+  if (id === undefined || id === null) return reply;
+  if (id !== '' && !rootMessageIds?.has(id) && !history.some(message => message.id === id)) return reply;
   const appended = new AIMessage({
     id: randomUUID(), name: reply.name, tool_calls: reply.tool_calls,
     content: Array.isArray(reply.content) ? [...reply.content] : reply.content,

@@ -70,6 +70,8 @@ export type AgentSessionTurnOptions = {
   request: AgentSessionTurnRequest;
   setup: AgentChannelSetup;
   graphService: Pick<HostGraphService, 'readThreadState' | 'stream'>;
+  /** The Root stream has produced state for this invocation. */
+  onGraphStarted?: () => void;
   isCurrent: () => boolean;
   emitEvent: (event: AgentRuntimeEvent) => void;
   projectToolEvent?: (payload: StreamToolsPayload) => AgentOperationEvent | void;
@@ -264,6 +266,7 @@ export async function runAgentSessionTurn(
       emitEvent({ type: 'usage.updated', requestId, usage: { ...usage, scope: 'session' } });
     }, pending);
     await consumeRootStream(run, {
+      onGraphStarted: options.onGraphStarted,
       requestId, isCurrent, emitEvent, projectToolEvent, acceptDelegationOperations, onPlan: emitCurrentPlan,
     }, streamResult);
   } catch (error) {

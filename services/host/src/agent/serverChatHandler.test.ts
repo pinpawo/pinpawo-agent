@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { format } from 'node:util';
+import { HumanMessage } from '@langchain/core/messages';
 import { buildReviewSpec, projectHumanReviewRequest } from '@pinpawo/pet-agent';
 import type { HumanReviewResponse, InterruptResumeMessage } from '@pinpawo/agent-session';
 import { isToolProtocolHistoryError, ServerChatHandler } from './serverChatHandler';
@@ -248,10 +249,14 @@ test('replacement request waits for the previous thread invocation to settle', a
   const settlementEntered = new Promise<void>(resolve => { enterSettlement = resolve; });
   const settlementReleased = new Promise<void>(resolve => { releaseSettlement = resolve; });
   let replacementStarted = false;
+  let closed = false;
   const handler = new ServerChatHandler({
     // The superseded run settles with nothing to continue, so it reports a
     // plain interruption.
-    graphService: { settleAbortedRun: async () => { enterSettlement(); await settlementReleased; return null; } } as never,
+    graphService: {
+      settleAbortedRun: async () => { enterSettlement(); await settlementReleased; return null; },
+      endRun: async () => { closed = true; },
+    } as never,
     tuiSessions: {
       getActiveSessionId: () => 'sess-active',
       getChatThreadId: () => 'thread-x',
@@ -273,6 +278,7 @@ test('replacement request waits for the previous thread invocation to settle', a
         replacementStarted = true;
         return { status: 'completed', reply: 'replacement completed' };
       }
+      options.onGraphStarted?.();
       notifyFirstStarted();
       const signal = options.setup.input.signal;
       assert.ok(signal);
@@ -318,6 +324,7 @@ test('replacement request waits for the previous thread invocation to settle', a
   releaseSettlement();
   await Promise.all([oldRun, replacementRun]);
   assert.equal(startedBeforeSettlement, false, 'the replacement must wait until checkpoint settlement finishes');
+  assert.equal(closed, false, 'a superseded request cannot close the thread');
   assert.equal(replacementStarted, true);
   // A superseded run reports once through its runtime event; there is no
   // separate control message for a finished interruption.
@@ -1429,6 +1436,63 @@ for (const phase of ['user-read', 'resume-read', 'context-error', 'read-error'])
     assert.equal(closed, 0);
     assert.deepEqual(events, ['run.started', phase.endsWith('error') ? 'error' : 'interrupt.requested']);
     if (phase.endsWith('error')) assert.ok(handler.buildPendingInterruptSnapshot(deps, pending));
+  });
+}
+
+for (const phase of ['initial-read', 'before-root', 'internal-abort', 'drain', 'review', 'read-error', 'end-error']) {
+  test(`cancel only closes a started, drained run without a review: ${phase}`, async t => {
+    t.mock.method(console, 'error', () => {});
+    const peer = createFakePeer();
+    const inflight = new InflightRequestController<ServerPeer>({ emitOperation() {}, sendControl() {} });
+    const order: string[] = [];
+    const handler = new ServerChatHandler({
+      inflightRequests: inflight,
+      loadContext: async () => ({} as never),
+      tuiSessions: {
+        getChatThreadId: () => 'thread',
+        buildChatSetup: () => ({ graphConfig: {}, input: { messages: [] } }),
+        createUserMessage: async () => new HumanMessage('go'),
+        refreshActiveSessionSummary: async () => {},
+      } as never,
+      graphService: {
+        readThreadState: async () => {
+          if (phase === 'initial-read') inflight.disconnect(peer);
+          return { messages: [], pendingInterrupt: null, currentPlan: null };
+        },
+        stream: async function* () {
+          if (phase !== 'internal-abort') inflight.disconnect(peer);
+          // A child event or an empty stream cannot establish ownership of the old turn.
+          if (phase === 'before-root') yield [['child'], 'values', { runId: 'child' }];
+          else yield [[], 'values', { runId: 'current' }];
+          order.push('drained');
+          throw new DOMException('disconnected', 'AbortError');
+        },
+        settleAbortedRun: async () => {
+          order.push('read');
+          if (phase === 'read-error') throw new Error('cannot read review');
+          if (phase !== 'review') return null;
+          return { interruptId: 'pending', payload: { kind: 'human_review', reviews: [buildReviewSpec({
+            id: 'r', view: { kind: 'plain', body: 'Approve?' },
+            options: [{ id: 'approve', label: 'Approve', decision: { type: 'approve' } }],
+          })] } };
+        },
+        endRun: async () => {
+          order.push('end');
+          if (phase === 'end-error') throw new Error('cannot close run');
+          return null;
+        },
+      } as never,
+    });
+    const result = await handler.runHostTurn(peer, { requestId: 'run', message: 'go' }, { petId: 'pet' } as never);
+    assert.deepEqual(order, [
+      ...(phase === 'initial-read' ? [] : ['drained']), 'read',
+      ...(['drain', 'end-error'].includes(phase) ? ['end'] : []),
+    ]);
+    if (phase.endsWith('-error')) {
+      assert.ok('settlementFailed' in result && result.settlementFailed);
+    } else {
+      assert.equal(result.outcome, phase === 'review' ? 'waiting' : 'interrupted');
+    }
   });
 }
 

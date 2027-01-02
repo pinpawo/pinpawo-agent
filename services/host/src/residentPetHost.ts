@@ -306,7 +306,7 @@ export async function createResidentPetRuntime(
   const close = () => {
     closing ??= (async () => {
       // Fence both scheduling layers before any await or abort callback.
-      localHandlers.close();
+      const turns = localHandlers.close();
       const quiescent = coordinator.close();
       const peer = interactivePeer.current;
       interactivePeer.current = null;
@@ -314,7 +314,7 @@ export async function createResidentPetRuntime(
       await peerHandlers.onClose(hostPeer);
       for (const sessionPeer of openSessionPeers) await peerHandlers.onClose(sessionPeer);
       openSessionPeers.clear();
-      await quiescent;
+      await Promise.all([turns, quiescent]);
       messageListeners.clear();
       sessionListeners.clear();
     })();

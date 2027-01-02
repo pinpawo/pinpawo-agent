@@ -128,8 +128,10 @@ export class ServerChatHandler {
     this.interruptHostRun = options.interruptHostRun;
   }
 
-  close(): void {
+  close(): Promise<void> {
     this.closed = true;
+    this.inflightRequests.close();
+    return this.threadInvocations.waitForSettlement();
   }
 
   buildPendingInterruptSnapshot(
@@ -331,6 +333,7 @@ export class ServerChatHandler {
     });
     const isCurrent = invocation.isCurrent;
     let runStarted = false;
+    let graphStarted = false;
     let turnSetup: ReturnType<ServerTuiSessionService['buildChatSetup']> | undefined;
 
     const finishInterrupted = (pendingInterrupt?: null): HostTurnOutcome => {
@@ -398,23 +401,22 @@ export class ServerChatHandler {
       return { outcome: failure.kind === 'fatal' ? 'fatal_failed' : 'failed', error: err, pendingInterrupt };
     };
 
-    // Stop can target the in-flight request or a validated pending form.
-    // A disconnect or shutdown can leave a real review for the next client.
+    // The stream has unwound. Only an explicit Stop can close a live review.
     const settleCancellation = async (expectedForm?: string): Promise<HostTurnOutcome> => {
       if (!turnSetup) return finishInterrupted();
       try {
-        let pending: PendingInterrupt | null = null;
-        if (inflight.stopRequested || source.type === 'review_stop') {
-          // Stop during context loading precedes the adapter's identity check.
-          if (expectedForm) {
-            const current = await this.graphService.settleAbortedRun(turnSetup);
-            if (!current) return finishInterrupted();
-            if (current.interruptId !== expectedForm) return await finishWaiting(current, true);
-          }
+        const stop = inflight.stopRequested || source.type === 'review_stop';
+        // Stop during context loading precedes the adapter's identity check.
+        if (expectedForm) {
+          const current = await this.graphService.settleAbortedRun(turnSetup);
+          if (!current) return finishInterrupted();
+          if (current.interruptId !== expectedForm) return await finishWaiting(current, true);
+        }
+        const pending = stop ? null : await this.graphService.settleAbortedRun(turnSetup);
+        const cancelled = graphStarted && controller.signal.aborted && !invocation.isSuperseded();
+        if (stop || (cancelled && !pending)) {
           const plan = await this.graphService.endRun(turnSetup);
           if (plan && !invocation.isSuperseded()) this.publishRuntimeEvent(peer, { type: 'plan.updated', requestId, plan });
-        } else {
-          pending = await this.graphService.settleAbortedRun(turnSetup);
         }
         const usage = this.graphService.readSessionTokenUsage?.(turnSetup);
         if (usage && !invocation.isSuperseded()) {
@@ -467,6 +469,7 @@ export class ServerChatHandler {
         request,
         setup,
         graphService: this.graphService,
+        onGraphStarted: () => { graphStarted = true; },
         isCurrent,
         emitEvent: (event) => {
           if (!isCurrent()) return;

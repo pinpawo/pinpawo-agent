@@ -144,6 +144,8 @@ export class HostGraphService {
       ? createSessionUsageTracker({ store, threadId, onUsage,
           baseline: store.readSessionUsage(threadId) ? undefined : await this.readLegacyUsageBaseline(setup),
         }) : null;
+    // Cancellation during input preparation must not start a fresh turn.
+    setup.input.signal?.throwIfAborted();
     return await graph.stream(
       input,
       {

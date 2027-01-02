@@ -16,6 +16,7 @@ import { visibleItems } from '../../../../packages/pet-agent/src/agent/orchestra
 import { readTuiCheckpointMessages } from '../conversation/transcriptProjection';
 import { FileSaver } from '../fileSaver';
 import { InflightRequestController } from '../inflightRequestController';
+import type { ServerPeer } from '../wire/peer';
 import { ServerChatHandler } from './serverChatHandler';
 import type { AgentChannelSetup } from './agentChannel';
 import { buildAgentGraphConfigurable, HostGraphService } from './agentGraphService';
@@ -410,12 +411,14 @@ for (const boundary of ['approve', 'stop', 'summary']) {
   });
 }
 
-test('a fresh Host turn after abort sees the completed parallel permit and issues only the missing one',
-  t => afterAbort(t, 'continue'));
-test('a changed goal after abort keeps the completed permit without restarting the cancelled Worker',
-  t => afterAbort(t, 'cancel'));
+for (const cause of ['stop', 'disconnect', 'shutdown'] as const) {
+  test(`a fresh Host turn after ${cause} sees the completed parallel permit and issues only the missing one`,
+    t => afterAbort(t, cause, 'continue'));
+}
+test('a changed goal after disconnect keeps the completed permit without restarting the cancelled Worker',
+  t => afterAbort(t, 'disconnect', 'cancel'));
 
-async function afterAbort(t: TestContext, action: 'continue' | 'cancel') {
+async function afterAbort(t: TestContext, cause: 'stop' | 'disconnect' | 'shutdown', action: 'continue' | 'cancel') {
   const dir = mkdtempSync(join(tmpdir(), 'pinpawo-parallel-abort-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, 'state.json');
@@ -425,15 +428,14 @@ async function afterAbort(t: TestContext, action: 'continue' | 'cancel') {
     issued.push({ desk, code });
     return code;
   };
-  const setup = ({ registry, models }: ReturnType<typeof fixture>, signal?: AbortSignal): AgentChannelSetup => ({
+  const setup = ({ registry, models }: ReturnType<typeof fixture>): AgentChannelSetup => ({
     registry, graphConfig: { models, checkpoint: new FileSaver(path) },
-    input: { threadId: 'parallel-abort', messages: [], signal, globalReviewPolicy: { mode: 'full_access' } },
+    input: { threadId: 'parallel-abort', messages: [], globalReviewPolicy: { mode: 'full_access' } },
   });
   const turn = (setup: AgentChannelSetup, message: string) => runAgentSessionTurn({
     request: { kind: 'user_message', requestId: randomUUID(), message },
     setup, graphService: new HostGraphService(), isCurrent: () => !setup.input.signal?.aborted, emitEvent: () => {},
   });
-  const abort = new AbortController();
   let inFlight = false;
   const first = fixture(async (desk, signal) => {
     if (desk === 'east') {
@@ -444,11 +446,19 @@ async function afterAbort(t: TestContext, action: 'continue' | 'cancel') {
     }
     return issue(desk);
   });
-  const running = setup(first, abort.signal);
-  const interrupted = turn(running, goal).catch((error: unknown) => {
-    if (error instanceof Error && error.name === 'AbortError') return { status: 'interrupted' };
-    throw error;
+  const peer = { isConnected: () => true, send: () => true };
+  const inflight = new InflightRequestController<ServerPeer>({ emitOperation() {}, sendControl() {} });
+  const service = new HostGraphService();
+  const end = t.mock.method(service, 'endRun');
+  const handler = new ServerChatHandler({
+    graphService: service, inflightRequests: inflight,
+    loadContext: async () => ({} as never),
+    tuiSessions: {
+      getChatThreadId: () => 'parallel-abort', buildChatSetup: () => setup(first),
+      createUserMessage: async () => new HumanMessage(goal),
+    } as never,
   });
+  const interrupted = handler.runHostTurn(peer, { requestId: 'start', message: goal }, { petId: 'pet' } as never);
   try {
     const deadline = performance.now() + 30_000;
     while (true) {
@@ -462,11 +472,12 @@ async function afterAbort(t: TestContext, action: 'continue' | 'cancel') {
     }
     assert.ok(inFlight);
   } finally {
-    abort.abort();
-    assert.equal((await interrupted).status, 'interrupted');
+    if (cause === 'shutdown') await handler.close();
+    else if (cause === 'disconnect') inflight.disconnect(peer);
+    else inflight.interrupt(peer);
+    assert.equal((await interrupted).outcome, 'interrupted');
   }
-  const service = new HostGraphService();
-  await service.endRun(running);
+  assert.equal(end.mock.callCount(), 1);
   const closed = await service.readThreadState(setup(first));
   assert.equal(closed.pendingInterrupt, null);
   await assertNoScheduledWork(setup(first));

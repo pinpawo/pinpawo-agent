@@ -25,7 +25,7 @@ export type ServerTransport = {
 export type ServerTransportOptions = {
   authToken?: string;
   handleHttpRequest?: (req: IncomingMessage, res: ServerResponse) => void;
-  closeHandlers?: () => void;
+  closeHandlers?: () => void | Promise<void>;
 };
 
 export async function startWireTransport<TMessage extends object>(
@@ -69,7 +69,7 @@ export async function startWireTransport<TMessage extends object>(
           throw failure.reason;
         }
       } finally {
-        options.closeHandlers?.();
+        await options.closeHandlers?.();
       }
     });
 
@@ -87,7 +87,7 @@ export async function startWireTransport<TMessage extends object>(
       await closeWebSocketServer(webSocketServer).catch(() => undefined);
     }
     await closeHttpServer(server).catch(() => undefined);
-    options.closeHandlers?.();
+    await options.closeHandlers?.();
     throw error;
   }
 }

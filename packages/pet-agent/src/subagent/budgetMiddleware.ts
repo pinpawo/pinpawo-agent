@@ -126,15 +126,6 @@ function contextBudget(window: number | undefined, generationReserveTokens: numb
   };
 }
 
-/** Check the initial composed input before inherited evidence can consume the new attempt's budget. */
-export function fitsWorkerInput(
-  messages: BaseMessage[], tools: ModelRequest['tools'],
-  options: Pick<BudgetOptions, 'contextWindowTokens' | 'generationReserveTokens'>,
-) {
-  const { triggerTokens } = contextBudget(options.contextWindowTokens, options.generationReserveTokens);
-  return triggerTokens === undefined || countTokensApproximately(messages, tools) < triggerTokens;
-}
-
 /** Native model-call counting/limits; this layer adds the shared handoff policy. */
 export function createSubagentBudgetMiddleware(options: BudgetOptions) {
   const { maxIterations, invocationId } = options;

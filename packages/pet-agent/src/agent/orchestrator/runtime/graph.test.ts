@@ -294,7 +294,7 @@ for (const [route, count] of [['direct', 1], ['parallel', 2]] as const) {
   });
 }
 
-test('ending a pending review gives the next delegation a fresh budget and preserves sibling delivery and private evidence', async () => {
+test('ending a pending review keeps sibling delivery but leaves unpublished tool results out of the next delegation', async () => {
   const items = ['north', 'east'].map(objective => ({ capability: 'general', objective }));
   const evidence = randomUUID();
   const { verify, calls } = verificationProbe();
@@ -347,14 +347,14 @@ test('ending a pending review gives the next delegation a fresh budget and prese
       new AIMessage('Done.'),
     ]),
     subagent: new Scripted([messages => {
-      assert.deepEqual(messages.filter(ToolMessage.isInstance).map(m => m.text), [evidence]);
+      assert.equal(messages.some(m => m.text.includes(evidence)), false);
       return call('recheck', 'verify', {});
     }, new AIMessage('East delivery')]),
   } }).invoke(buildOrchestratorRunInput([new HumanMessage('Report on east.')]), config);
   assert.notEqual(next.runId, paused.values.runId);
   assert.deepEqual(readCapabilityExecutions(next.messages).map(r => r.result.delivery?.text), ['North delivery', 'East delivery']);
   assert.equal(reads, 1);
-  assert.deepEqual(calls, [{ run: 1, thread: 3 }]);
+  assert.deepEqual(calls, [{ run: 1, thread: 1 }]);
 });
 
 for (const explicit of [true, false]) test(`delegate_once revises one checklist and continues with an ${explicit ? 'explicit' : 'implicit'} goal`, async () => {

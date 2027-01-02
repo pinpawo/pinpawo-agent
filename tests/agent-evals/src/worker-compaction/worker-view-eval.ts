@@ -12,8 +12,9 @@ import type { ReplayScenario } from './worker-view-run';
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 registerHooks({
   resolve(name, context, next) {
-    if (context.parentURL?.endsWith('/subagent/createSubagent.ts')
-      && (name === './workerHistory' || name === '../prompts/systemPrompt')) {
+    const parent = context.parentURL;
+    if ((parent?.endsWith('/subagent/createSubagent.ts') && name === '../prompts/systemPrompt')
+      || (parent?.endsWith('/capabilityExecution/runner.ts') && name === '../../../subagent/createSubagent')) {
       return { url: new URL('./worker-view-adapter.ts', import.meta.url).href, shortCircuit: true };
     }
     return next(name, context);

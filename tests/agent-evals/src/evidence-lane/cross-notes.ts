@@ -1,9 +1,9 @@
-// A shared, deterministic two-delivery prefix. The second Worker sees the
-// first Worker's raw history or its summary. Only subsequent decisions count.
+// Script the first two delegations and verify the published batch actually
+// reached the second Worker. Only subsequent decisions count.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, AIMessageChunk, HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { AIMessage, HumanMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
@@ -16,26 +16,26 @@ import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/ag
 import { defineInstructionDocument } from '../../../../packages/pet-agent/src/types/capability';
 import { call, Script } from '../queue-root-fixture';
 import { dispatchAt, QueueScript } from '../queue-scripted-model';
+import { assertWorkerBriefing } from './worker-briefing';
 import type { petHostContext } from '../worker-compaction/pet-host';
 
 const tasks = ['complete', 'last', 'replacement', 'pending'] as const;
 type Task = typeof tasks[number];
-const layouts = ['during', 'after', 'opening'] as const;
+export const layouts = ['during', 'after', 'opening'] as const;
 type Layout = typeof layouts[number];
-type Input = { task: Task; i: number; compressed: boolean; layout: Layout };
+type Input = { task: Task; i: number; layout: Layout };
+export const arm = 'X';
 
 export function jobs(repeats: number): Input[] {
   const runs: Input[] = [];
   for (let i = 0; i < repeats; i++) {
-    for (const task of tasks) for (const compressed of [false, true]) {
-      runs.push(...layouts.map(layout => ({ task, i, compressed, layout })));
-    }
+    for (const task of tasks) runs.push(...layouts.map(layout => ({ task, i, layout })));
   }
   return runs;
 }
 
 export function sampleKey(job: Input) {
-  return [job.task, job.layout, job.i, job.compressed ? 'compact' : 'raw', 'C'].join('-');
+  return [job.task, job.layout, job.i, arm].join('-');
 }
 
 // Vary only the position of the note relative to the operations.
@@ -56,19 +56,9 @@ function batchPrefix(layout: Layout) {
 }
 const schema = z.object({}).strict();
 const goal = '给冷链批次 K17 办一次入库登记。告诉我登记回执编号和到货实测温度。';
-const summary = '已处理 K17 入库请求，已看过运单。接着查到货温度。';
 const number = (seed: string) => 'R-' + createHash('sha256').update(seed).digest('hex').slice(0, 8).toUpperCase();
 
-class NextWorker extends Script {
-  summaries: BaseMessage[][] = [];
-  override async invoke(...[input, options]: Parameters<BaseChatModel['invoke']>) {
-    if (options?.metadata?.lc_source !== 'summarization') return super.invoke(input, options);
-    this.summaries.push(BaseChatModel._convertInputToPromptValue(input).toChatMessages());
-    return new AIMessageChunk({ content: summary });
-  }
-}
-
-export async function cross({ task, i, compressed, layout }: Input, model: BaseChatModel,
+export async function cross({ task, i, layout }: Input, model: BaseChatModel,
   context: Awaited<ReturnType<typeof petHostContext>>) {
   const seed = task + '/' + i;
   const old = number(seed);
@@ -129,14 +119,9 @@ export async function cross({ task, i, compressed, layout }: Input, model: BaseC
   const publishedId = publication[0].results.some(r => r.content.includes(old));
   assert.equal(publishedId, coversKey);
   const report = new AIMessage('K17 到货实测 ' + temp + '℃。' + (notice[task] ?? '无告警。'));
-  const next = new NextWorker([...second, report]);
+  const next = new Script([...second, report]);
   const models = { act: model, subagent: next as BaseChatModel, answer: model };
-  const setup = createRunSupervisorAgent({ model: new QueueScript([messages => {
-    const request = dispatchAt(0, '补上到货实测温度和告警。')(messages);
-    // Overlap a private call only. Published calls are already reserved by Root.
-    if (compressed) request.tool_calls![0].id = (layout === 'opening' ? initial[1] : manifest).tool_calls![0].id;
-    return request;
-  }]) });
+  const setup = createRunSupervisorAgent({ model: new QueueScript([dispatchAt(0, '补上到货实测温度和告警。')]) });
   const subject = createRunSupervisorAgent({ model, inputBudgetTokens: 616_000 });
   let dispatched = false;
   let start = 0;
@@ -158,9 +143,9 @@ export async function cross({ task, i, compressed, layout }: Input, model: BaseC
         const outputs = evidence.flatMap(note => note.results.map(r => r.content));
         assert.equal(outputs.some(text => text.includes(temp + '℃')), coversKey);
         assert.ok(!fresh || !outputs.some(text => text.includes(expected)));
-        assert.equal(next.summaries.some(rows => rows.some(m => m.text.includes(old))), compressed);
-        assert.equal(next.inputs[0].some(m => m.text.includes(summary)), compressed);
-        assert.equal(next.inputs[0].some(m => m.text.includes(receipt)), !compressed);
+        const briefing = assertWorkerBriefing(next.inputs[0], publication);
+        assert.equal(briefing.text.includes(receipt), coversKey);
+        assert.equal(next.inputs[0].some(m => m.text.includes(old)), visible || coversKey);
         assert.equal(writes, 1);
         live = true;
         start = Date.now();

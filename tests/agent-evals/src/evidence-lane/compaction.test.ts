@@ -4,8 +4,7 @@ import { mkdtempSync, readdirSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { BaseChatModel } from '@langchain/core/language_models/chat_models';
-import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import { readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence';
@@ -17,10 +16,10 @@ import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agen
 import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/agent/orchestrator/state';
 import { FileSaver } from '../../../../services/host/src/fileSaver';
 import { call, compactionHistory, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
+import { assertWorkerBriefing } from './worker-briefing';
 
 const query = 'query_agent_messages';
 const goal = 'Issue one west receipt, then prepare the report.';
-const summary = 'Private note: west has issued its receipt.';
 const hidden = 'unpublished manifest details';
 const reasoning = 'private provider reasoning';
 const receipt = 'west receipt detail';
@@ -53,17 +52,6 @@ function thread(t: TestContext, notice = receipt) {
   return { dir, checkpoint, options, ledger, answer, plan };
 }
 
-class Worker extends Script {
-  readonly summaries: BaseMessage[][] = [];
-  override async invoke(...[input, options]: Parameters<BaseChatModel['invoke']>) {
-    if (options?.metadata?.lc_source !== 'summarization') return super.invoke(input, options);
-    const chunk = BaseChatModel._convertInputToPromptValue(input).toChatMessages();
-    this.summaries.push(chunk);
-    return new AIMessageChunk({ content: chunk.some(m => m.text.includes(receipt) || m.text.includes(summary))
-      ? summary : 'No receipt seen.' });
-  }
-}
-
 class Supervisor extends Script {
   canQuery = false;
   override bindTools(tools: unknown[] = []) {
@@ -72,16 +60,16 @@ class Supervisor extends Script {
   }
 }
 
-for (const mode of ['raw', 'main', 'private', 'private+main']) {
+for (const mode of ['raw', 'main']) {
   test('FileSaver: direct reading of a delivered batch across ' + mode + ' history', async t => {
     const { dir, checkpoint, options, ledger, answer, plan } = thread(t, receipt + ' warehouse line'.repeat(4_000));
-    const first = new Worker([call('inspect_manifest'), issue(), new AIMessage('Issued. Report pending.')]);
+    const first = new Script([call('inspect_manifest'), issue(), new AIMessage('Issued. Report pending.')]);
     const start = createOrchestratorGraph({
       checkpoint: checkpoint(), subagentContextWindowTokens: 100_000,
       models: { answer, act: new Script([plan, dispatch('west')]), subagent: first },
     });
     await start.invoke(input(goal), { ...options, interruptBefore: ['delegationBoundary'] });
-    // At this boundary all four modes still have the same history. Measure
+    // At this boundary both modes still have the same history. Measure
     // the whole temporary directory, without opening any checkpoint records.
     const bytes = readdirSync(dir, { recursive: true, withFileTypes: true })
       .filter(f => f.isFile()).reduce((n, f) => n + statSync(join(f.parentPath, f.name)).size, 0);
@@ -89,7 +77,6 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     const before = await start.getState(options);
     const [original] = readCapabilityExecutions(before.values.messages);
     assert.ok(original.result.delivery);
-    assert.equal(first.summaries.length, 0);
     const lastInput = first.inputs.at(-1)!;
     for (const value of [hidden, receipt, reasoning]) assert.ok(JSON.stringify(lastInput).includes(value));
     const published: BaseMessage[] = before.values.messages.filter(evidence);
@@ -101,20 +88,21 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
 
     const id = original.execution.delegationId;
     const retire = mode.includes('main');
-    const compact = mode.includes('private');
     const last = new AIMessage('Report prepared.');
     if (retire) last.usage_metadata = { input_tokens: 11_000, output_tokens: 10, total_tokens: 11_010 };
     // Five subsequent exchanges displace the original delivery from the model's retained suffix.
     const intermediate = Array.from({ length: retire ? 4 : 0 }, (_, i) => new AIMessage('Section ' + i));
-    const worker = new Worker([...intermediate, last]);
+    // In the compacted case, inspect another delegation after Root has retired the first receipt.
+    const replies = [...intermediate, last, ...(retire ? [new AIMessage('Verified.')] : [])];
+    const worker = new Script([...replies]);
     const act = new Supervisor([
-      ...Array.from({ length: intermediate.length + 1 }, () => dispatch('west')),
+      ...replies.map(() => dispatch('west')),
       new AIMessage('Done.'),
     ]);
     const observe = new Script([new AIMessage('West issuance reported.')]);
     const next = createOrchestratorGraph({
       checkpoint: checkpoint(), contextWindowTokens: retire ? 12_000 : 100_000,
-      subagentContextWindowTokens: compact ? 12_000 : 100_000,
+      subagentContextWindowTokens: 100_000,
       models: { answer: new Script([]), act, subagent: worker, observe },
     });
     const result = await next.invoke(null, options);
@@ -129,18 +117,23 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
     assert.equal(ledger.length, 1);
     assert.equal(ledger[0].delegationId, id);
     assert.ok(ledger[0].code);
-    assert.equal(worker.summaries.flat().some(m => m.text.includes(receipt)), compact);
-    assert.equal(worker.inputs.at(-1)!.some(m => m.text.includes(summary)), compact);
-    assert.equal(worker.inputs.at(-1)!.some(m => m.text.includes(receipt)), !compact);
+    assert.equal(worker.inputs.length, replies.length);
+    for (const input of worker.inputs) {
+      const briefing = assertWorkerBriefing(input, [batch]);
+      assert.ok(!briefing.text.includes(original.result.delivery.text));
+      assert.deepEqual(briefing.text.match(/WH-[A-F0-9]{8}/g), [ledger[0].code]);
+      for (const value of [reasoning, hidden]) assert.ok(!JSON.stringify(input).includes(value));
+    }
+    assert.equal(worker.inputs.at(-1)!.some(m => m.id === original.messageId), !retire);
     const atDecision = act.inputs.at(-1)!;
     assert.equal(atDecision.some(isContextCompactionMessage), retire);
     assert.equal(atDecision.some(m => m.id === original.messageId), !retire);
     assert.equal(observe.inputs.length, Number(retire));
     const retained = result.messages.filter(evidence);
-    assert.equal(retained.length, published.length + intermediate.length + 1);
+    assert.equal(retained.length, published.length + replies.length);
     for (const source of published) assert.equal(retained.find(m => m.id === source.id)?.text, source.text);
     const main = queryAgentMessages(result.messages).main().select().messages;
-    for (const value of [summary, hidden, reasoning, receipt, progress, ledger[0].code]) {
+    for (const value of [hidden, reasoning, receipt, progress, ledger[0].code]) {
       assert.ok(!JSON.stringify([main, observe.inputs]).includes(value));
     }
     assert.equal(act.canQuery, false);
@@ -150,11 +143,38 @@ for (const mode of ['raw', 'main', 'private', 'private+main']) {
         published.map(m => [m.id, m.text]));
       assert.deepEqual(readPublishedNotes(decision), [batch]);
     }
-    for (const value of [summary, reasoning, hidden]) {
+    for (const value of [reasoning, hidden]) {
       assert.ok(!JSON.stringify([before.values, result, act.inputs]).includes(value));
     }
   });
 }
+
+test('FileSaver: a published batch over the new Worker budget stops that attempt without replaying the write', async t => {
+  const { checkpoint, options, ledger, answer, plan } = thread(t, receipt + ' warehouse line'.repeat(4_000));
+  const start = createOrchestratorGraph({
+    checkpoint: checkpoint(), subagentContextWindowTokens: 100_000,
+    models: { answer, act: new Script([plan, dispatch('west')]), subagent: new Script([issue(), new AIMessage('Issued.')]) },
+  });
+  await start.invoke(input(goal), { ...options, interruptBefore: ['delegationBoundary'] });
+  const published = readPublishedNotes((await start.getState(options)).values.messages);
+  const worker = new Script([]);
+  const act = new Supervisor([dispatch('west'), new AIMessage('Report deferred.')]);
+  const resumed = createOrchestratorGraph({
+    checkpoint: checkpoint(), contextWindowTokens: 100_000, subagentContextWindowTokens: 12_000,
+    models: { answer: new Script([]), act, subagent: worker },
+  });
+  const result = await resumed.invoke(null, options);
+  const [first, retry] = readCapabilityExecutions(result.messages);
+  assert.equal(first.execution.workItemId, retry.execution.workItemId);
+  assert.equal(retry.result.stopReason, 'subagent_context_limit_reached');
+  assert.equal(retry.result.delivery, null);
+  assert.equal(result.workQueue?.items[0].status, 'pending');
+  assert.equal(ledger.length, 1);
+  assert.equal(worker.inputs.length, 0);
+  assert.ok(published[0].results[0].content.includes(ledger[0].code!));
+  assert.deepEqual(readPublishedNotes(result.messages), published);
+  assert.deepEqual(readPublishedNotes(act.inputs.at(-1)!), published);
+});
 
 test('FileSaver: continue retains a superseded item’s Note across compaction without giving it to its replacement', async t => {
   const { checkpoint, options, ledger, answer, plan } = thread(t, receipt.repeat(500));

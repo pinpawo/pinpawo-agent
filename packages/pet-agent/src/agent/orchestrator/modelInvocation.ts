@@ -17,15 +17,18 @@ type InvokableMessageModel<TOutput extends BaseMessage> = {
 };
 
 /** Worker dispatch still checks prior receipts when selecting pending calls. */
-export function prepareModelResponse(response: AIMessage, history: readonly BaseMessage[]): AIMessage {
+export function prepareModelResponse(
+  response: AIMessage, history: readonly BaseMessage[], reserved?: ReadonlySet<string>,
+): AIMessage {
   const message = checkModelToolCalls(response);
   const calls = message.tool_calls;
   if (!calls?.length) return message;
 
   const used = new Set(history.flatMap(readMessageToolCallIds));
-  if (!calls.some(call => used.has(call.id!))) return message;
+  const taken = (id: string) => used.has(id) || reserved?.has(id);
+  if (!calls.some(call => taken(call.id!))) return message;
   return rewriteToolCalls(message, new Map(calls.map(call => [
-    call, used.has(call.id!) ? { ...call, id: `call_${randomUUID()}` } : call,
+    call, taken(call.id!) ? { ...call, id: `call_${randomUUID()}` } : call,
   ])));
 }
 
@@ -75,6 +78,13 @@ function createToolProtocolMiddleware(
 }
 
 export const toolProtocolMiddleware = createToolProtocolMiddleware(prepareModelResponse);
+
+// Some native dispatches are rendered as text in the Worker view. Keep the
+// original call IDs reserved even though they no longer appear as tool calls.
+export function createWorkerToolProtocolMiddleware(messages: readonly BaseMessage[]) {
+  const reserved = new Set(messages.flatMap(readMessageToolCallIds));
+  return createToolProtocolMiddleware((response, history) => prepareModelResponse(response, history, reserved));
+}
 
 export function createSupervisorToolProtocolMiddleware(rootMessages: readonly BaseMessage[]) {
   // Supervisor writes back to Root even when its model sees only a subset of the rows.

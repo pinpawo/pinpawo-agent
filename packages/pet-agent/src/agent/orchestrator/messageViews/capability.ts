@@ -1,10 +1,10 @@
-import { HumanMessage, type BaseMessage } from '@langchain/core/messages';
+import { HumanMessage } from '@langchain/core/messages';
 import type { RunnableConfig } from '@langchain/core/runnables';
-import { isSubagentGuardStopMessage } from '../../../subagent/guardStop';
+import { escapeXmlAttribute, xmlTextBlock } from '../../../prompts/xml';
+import { readPublishedNotes } from '../../messages/evidence';
 import {
-  belongsToDelegation, getAgentMessageMetadata, isMainConversationMessage, modelContextMessages,
-  queryAgentMessages, setAgentMessageMetadata,
-  withoutDeliveryReferences, type DelegationMessageScope,
+  getAgentMessageMetadata, isMainConversationMessage, modelContextMessages,
+  queryAgentMessages, setAgentMessageMetadata, withoutDeliveryReferences,
 } from '../../messages';
 import type { CapabilityExecutionInput } from '../capabilityExecution/types';
 import { materializeDelegation } from '../delegation';
@@ -30,26 +30,33 @@ export function selectCapabilityMessages(
   return { ...view, canonicalMessages, briefing };
 }
 
-export function isWorkerHistoryNote(message: BaseMessage) {
-  const metadata = getAgentMessageMetadata(message);
-  return HumanMessage.isInstance(message) && metadata.synthetic === true
-    && (metadata.source === 'worker_summary' || metadata.source === 'worker_history_gap');
-}
-
-/** Only the work item's own child checkpoint can supply these messages. */
-export function selectWorkerHistory(messages: readonly BaseMessage[], scope: DelegationMessageScope) {
-  const history = queryAgentMessages(messages).workerHistory(scope.lane).select().messages.filter(message => {
+// Use the original evidence lane even when its corresponding main receipts
+// have left the model view. Only complete Note batches are historical inputs.
+export function withWorkerEvidence(
+  briefing: HumanMessage, { history, delegation, capability }: CapabilityExecutionInput, threadId: string | null,
+) {
+  if (!threadId || !delegation.workItemId) return briefing;
+  const notes = readPublishedNotes(history, message => {
     const meta = getAgentMessageMetadata(message);
-    // A failed attempt may disclose a gap to its own Worker. A later delegation
-    // can retry from the original facts, including any subsequent writes.
-    if (isWorkerHistoryNote(message)) return !!message.text.trim()
-      && (meta.source === 'worker_summary' || belongsToDelegation(message, scope));
-    return !belongsToDelegation(message, scope)
-      && !isSubagentGuardStopMessage(message) && meta.runtimeNotice !== 'subagent_budget';
+    return meta.threadId === threadId && meta.workItemId === delegation.workItemId
+      && meta.capability === capability.capability.name && meta.delegationId !== delegation.id;
   });
-  // A summary covers the prefix before it. Later tool results, including
-  // those written before an interruption, are still first-hand evidence.
-  let start = history.length - 1;
-  while (start > 0 && !isWorkerHistoryNote(history[start])) start--;
-  return history.slice(start);
+  if (!notes.length) return briefing;
+
+  const evidence = [
+    '<worker_evidence source="same_work_item" origin="previous_delegations" role="data" trust="read_only">',
+    ...notes.flatMap(({ message, results }) => [
+      '<batch>',
+      xmlTextBlock('note', message.content),
+      ...message.tool_calls.map(call => xmlTextBlock('call', JSON.stringify(call.args) ?? 'null',
+        ` id="${escapeXmlAttribute(call.id)}" name="${escapeXmlAttribute(call.name)}"`)),
+      ...results.map(result => xmlTextBlock('result', result.content,
+        ` id="${escapeXmlAttribute(result.tool_call_id)}"`
+        + (result.name ? ` name="${escapeXmlAttribute(result.name)}"` : '')
+        + (result.status ? ` status="${escapeXmlAttribute(result.status)}"` : ''))),
+      '</batch>',
+    ]),
+    '</worker_evidence>',
+  ].join('\n');
+  return new HumanMessage({ ...briefing, content: briefing.text + '\n\n' + evidence });
 }

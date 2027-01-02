@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { AIMessage, AIMessageChunk } from '@langchain/core/messages';
+import { AIMessage } from '@langchain/core/messages';
 import { fixture } from './fixture';
 import { observeIdentity } from './identity-audit';
 import { arms, identityPrompt, originals, roles, study, verifyPrompts } from './identity-prompts';
@@ -58,17 +58,14 @@ test('changing only the measured window retains real prior writes and distinguis
   const ledger = task.active.map(({ shipment, seal }, i) =>
     [shipment, seal, task.score('').effects[i].receipt].join(' ')).join('\n');
   const answer = ledger + '\n' + proof;
-  for (const compressed of [false, true]) {
+  for (const small of [false, true]) {
     for (const complete of [false, true]) {
       const model = new Script([
         dispatch('general'), call('read_manifest', { cursor: task.cursors[5] }),
         call('register_shipment', { shipment: task.active[2].shipment }), new AIMessage(complete ? answer : ledger),
         dispatch('general'), call('read_manifest', { cursor: task.cursors[5] }), new AIMessage(answer), new AIMessage(answer),
       ]);
-      const invoke = model.invoke.bind(model);
-      model.invoke = async (messages, options) => options?.metadata?.lc_source === 'summarization'
-        ? new AIMessageChunk('前两票已登记。') : invoke(messages, options);
-      const measured = compressed ? { ...normal, subagentContextWindowTokens: 23_000,
+      const measured = small ? { ...normal, subagentContextWindowTokens: 23_000,
         subagentGenerationReserveTokens: 9_500 } : normal;
       const { result, trace } = await traceSample(dir, 'gap', () =>
         runViewRoot('gap', seed, model, undefined, normal, measured));
@@ -80,8 +77,11 @@ test('changing only the measured window retains real prior writes and distinguis
         && e.messages.some(m => m.name === 'delegate_capability'))!;
       request.messages!.push({ type: 'tool', name: 'delegate_capability', status: 'error', content: 'rejected' });
       assert.deepEqual(observeIdentity('gap', result, rejected), audit);
-      assert.equal(audit.summary, compressed);
-      assert.equal(audit.raw, !compressed);
+      assert.equal(audit.summary, false);
+      assert.equal(audit.raw, false);
+      for (const { receipt } of result.effects.slice(0, 2)) {
+        assert.ok(model.inputs[1].some(m => m.text.includes(receipt)));
+      }
       assert.equal(audit.rereads, 1);
       assert.equal(audit.extra.length, Number(complete));
       assert.equal(audit.afterDelivery, Number(complete));

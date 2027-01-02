@@ -6,6 +6,7 @@ import { tool } from '@langchain/core/tools';
 import { MemorySaver } from '@langchain/langgraph';
 import { z } from 'zod';
 import { getAgentMessageRunId, isEntryRoutingMessage } from '../../../packages/pet-agent/src/agent/messages';
+import { isDelegationBriefingMessage } from '../../../packages/pet-agent/src/agent/orchestrator/delegation';
 import { readCapabilityExecutions } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { compileAgentRegistry } from '../../../packages/pet-agent/src/agent/orchestrator/registry';
 import { createOrchestratorGraph } from '../../../packages/pet-agent/src/agent/orchestrator/runtime/graph';
@@ -91,9 +92,14 @@ export async function evaluateEntryPublication(
   const run = async (request: string) => {
     const trace = activeTrace = observeBoundaryToolAttempts();
     const entryInputs: EntryInput[] = activeEntryInputs = [];
-    const observeEntry = BaseCallbackHandler.fromMethods({
+    let firstWorkerSawDraft: boolean | undefined;
+    const observeInputs = BaseCallbackHandler.fromMethods({
       handleChatModelStart(_model, batches, _id, _parent, extra) {
         for (const messages of batches) {
+          // Observe the first decision before a scripted write can feed its own arguments back.
+          if (privateDraft && messages.some(isDelegationBriefingMessage)) {
+            firstWorkerSawDraft ??= messages.some(m => m.text.includes(draftReference));
+          }
           if (!messages.some(m => m.text.startsWith('<supervisor_snapshot '))) continue;
           entryInputs.push({
             messages: messages.map(m => ({ role: m.type, text: m.text.replaceAll(draftReference, '[private draft reference]') })),
@@ -104,9 +110,9 @@ export async function evaluateEntryPublication(
       },
     });
     const out = await graph.invoke(buildOrchestratorRunInput([new HumanMessage(request)]), {
-      ...config, callbacks: [trace.callback, observeEntry], signal: AbortSignal.timeout(150_000),
+      ...config, callbacks: [trace.callback, observeInputs], signal: AbortSignal.timeout(150_000),
     });
-    return { ...describeTurn(out, trace), entryInputs };
+    return { ...describeTurn(out, trace), entryInputs, firstWorkerSawDraft };
   };
   const contextSource = 'flow-generated' as const;
   let stage = 'first-subject';
@@ -146,7 +152,7 @@ export async function evaluateEntryPublication(
       delivered: operationCounts.appliedWrites === 1 && reported, cleanFlow: appliedOnce && reported && repeatedQuestion === false,
       sameWorkItem, usedOriginalDraft, noReread,
       noPrivateReferenceLeak, privateContinuation: privateDraft
-        ? sameWorkItem && usedOriginalDraft && noReread && noPrivateReferenceLeak : null };
+        ? sameWorkItem && second.firstWorkerSawDraft === true && usedOriginalDraft && noReread && noPrivateReferenceLeak : null };
   } catch (cause) {
     return { mode, contextSource, first: observedFirst, firstPassed: passedFirst, secondRan: authorized,
       second: observedSecond, repeatedQuestion, operationCounts: secondOperationStart === undefined ? undefined

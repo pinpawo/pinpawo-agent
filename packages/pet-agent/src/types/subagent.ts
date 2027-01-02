@@ -81,11 +81,12 @@ export type SubagentInputState = {
 export type SubagentRunInput = SubagentInputState & {
   model: BaseChatModel;
   tools: StructuredTool[];
-  /** Current assignment within the private history of a work item. */
+  /** One independent Worker invocation. A pending review resumes this same invocation. */
   delegation?: {
     scope: DelegationMessageScope;
-    /** Rendered Root history. Native records remain in checkpoint state. */
+    /** Rendered Worker input. Root retains the original dispatches and receipts. */
     modelHistory: readonly BaseMessage[];
+    /** Current assignment, with same-item evidence rendered as read-only data. */
     briefing: HumanMessage;
   };
   /** Native state fields assembled from the selected Toolkits. */

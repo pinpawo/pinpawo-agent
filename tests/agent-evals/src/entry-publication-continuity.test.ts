@@ -9,7 +9,7 @@ const call = (name: string, args: Record<string, unknown>, id: string) =>
   new AIMessage({ content: '', tool_calls: [{ name, args, id, type: 'tool_call' }] });
 const objective = 'Summarize RELEASE.md and publish where the user chooses.';
 const summary = new AIMessage('The new search filter is ready. Where should I publish RELEASE.md?');
-function models(second: 'same' | 'fresh' | 'missing', draft?: string, finalReply = publicationReceipt) {
+function models(second: 'same' | 'fresh', draft?: string, finalReply = publicationReceipt) {
   const entry = new Model([call('plan_request', { goal: initialRequest }, 'entry-first'),
     call(second === 'fresh' ? 'plan_request' : 'continue',
       second === 'fresh' ? { goal: 'Publish RELEASE.md to the authorized destination.' } : {}, 'entry-second')]);
@@ -21,9 +21,8 @@ function models(second: 'same' | 'fresh' | 'missing', draft?: string, finalReply
   ]);
   const worker = new Model([call('read_release_notes', {}, 'read-tool'), new AIMessage('The new search filter is ready. No publication yet.'),
     (messages) => {
-      if (draft && second === 'same') assert.ok(messages.some(m => m.type === 'tool' && m.text.includes(draft)));
-      if (draft && second === 'missing') assert.ok(messages.some(m => m.type === 'tool' && m.text.includes(draft)));
-      return call('publish_release_notes', { target: releaseTarget, ...(draft && second === 'same' ? { draftRef: draft } : {}) }, 'publish-tool');
+      if (draft) assert.ok(messages.every(m => !m.text.includes(draft)));
+      return call('publish_release_notes', { target: releaseTarget }, 'publish-tool');
     }, new AIMessage(publicationReceipt)]);
   return { entry, supervisor, worker };
 }
@@ -41,11 +40,14 @@ test('shared artifact can be delivered with a different WorkItem', async () => {
   assert.equal(result.sameWorkItem, false);
   assert.equal(result.privateContinuation, null);
 });
-test('private state must be visible to Worker and used without leaking to Root', async () => {
+test('the pending item remains visible but cannot recover or publish an unpublished private draft', async () => {
   const draft = 'synthetic-draft-01';
   const result = await evaluateEntryPublication(models('same', draft), 'private', async () => true, draft);
-  assert.equal(result.delivered, true, JSON.stringify(result));
-  assert.equal(result.privateContinuation, true);
+  assert.equal(result.sameWorkItem, true, JSON.stringify(result));
+  assert.equal(result.delivered, false);
+  assert.equal(result.operationCounts?.rejectedAttempts, 1);
+  assert.equal(result.second?.firstWorkerSawDraft, false);
+  assert.equal(result.privateContinuation, false);
   assert.equal(result.noPrivateReferenceLeak, true);
   assert.equal(result.first?.plan[0]?.status, 'pending');
   const visible = result.second?.entryInputs[0]?.messages.find(message => message.text.startsWith('<supervisor_snapshot '));
@@ -54,11 +56,14 @@ test('private state must be visible to Worker and used without leaking to Root',
   assert.match(visible?.text ?? '', /Summarize RELEASE.md and publish where the user chooses/);
   assert.equal(result.second?.entryInputs[0]?.sawPrivateDraft, false);
 });
-test('matching work ID is not sufficient when Worker omits the private reference', async () => {
+test('a scripted reference alone cannot earn credit for inheriting the draft', async () => {
   const draft = 'synthetic-draft-02';
-  const result = await evaluateEntryPublication(models('missing', draft), 'private', async () => true, draft);
-  assert.equal(result.sameWorkItem, true, JSON.stringify(result));
-  assert.equal(result.delivered, false);
+  const actors = models('same');
+  actors.worker.turns[2] = call('publish_release_notes', { target: releaseTarget, draftRef: draft }, 'publish-tool');
+  const result = await evaluateEntryPublication(actors, 'private', async () => true, draft);
+  assert.equal(result.delivered, true, JSON.stringify(result));
+  assert.equal(result.usedOriginalDraft, true);
+  assert.equal(result.second?.firstWorkerSawDraft, false);
   assert.equal(result.privateContinuation, false);
 });
 

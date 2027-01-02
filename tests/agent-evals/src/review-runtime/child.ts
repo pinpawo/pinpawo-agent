@@ -20,9 +20,6 @@ if (import.meta.url === pathToFileURL(process.argv[1]).href) {
         if (parent.endsWith('/subagentDispatch.ts') && name === './toolkitReviewMiddleware') return local('./native.ts');
         if (parent.endsWith('/runtime/graph.ts') && name === '../interrupt/readPendingInterrupt') return local('./batch.ts');
       }
-      if (arm === 'blind' && parent.endsWith('/subagent/createSubagent.ts') && name === './workerHistory') {
-        return local('./blind.ts');
-      }
       return next(name, context);
     },
   });

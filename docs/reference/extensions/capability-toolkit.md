@@ -154,7 +154,7 @@ type ToolDefinition = {
   subagent system prompt。仅提供说明不会授予文件读取或其他工具能力。
 - `stateSchema`：LangGraph 原生 `StateSchema`，声明工具执行所用的字段、默认值与
   reducer。Capability 按 `uses` 组合字段。每次新委派都初始化这些字段，审批恢复时保留原值。
-  字段需声明默认值或允许 `undefined`。委派中间件保留 `type` 和 `includeWorkerHistory`。
+  需要初始值的字段可在 schema 中声明默认值。委派保留 `type`，Toolkit 不可占用。
   工具通过 `ToolRuntime.state` 读取字段，用 `Command` 更新。调用方从
   `SubagentResult.state` 读取原生执行结果。
   字段重名或占用框架字段时装配报错，详见 [Toolkit 执行状态](../../design/toolkits/execution-state.md)。

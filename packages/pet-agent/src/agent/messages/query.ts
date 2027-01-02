@@ -13,7 +13,6 @@ import {
   isCapabilityMessageLane,
   isSummarizedMessage,
   isSyntheticAgentMessage,
-  type CapabilityMessageLane,
   type DelegationMessageScope,
 } from './metadata';
 
@@ -56,8 +55,6 @@ export type AgentMessageQuery = {
   supervisor(runId: string): AgentMessageQuery;
   /** Include the private messages for one exact delegation scope. */
   delegation(scope: DelegationMessageScope): AgentMessageQuery;
-  /** Within an isolated Worker checkpoint, include this lane across runs and delegations. */
-  workerHistory(lane: CapabilityMessageLane): AgentMessageQuery;
   select(): AgentMessageSelection;
 };
 
@@ -67,7 +64,6 @@ type AgentMessageQueryState = {
   entryRouting: 'all' | readonly string[];
   goals?: GoalRange;
   delegationScopes: readonly DelegationMessageScope[];
-  workerLanes: readonly CapabilityMessageLane[];
   supervisorRunIds: readonly string[];
 };
 
@@ -105,13 +101,6 @@ function createQuery(
         ...state,
         delegationScopes: [...state.delegationScopes, { ...scope }],
       });
-    },
-    workerHistory(lane: CapabilityMessageLane) {
-      if (!isCapabilityMessageLane(lane) || !lane.slice('capability:'.length).trim()) {
-        throw new Error('Worker history requires a named capability lane.');
-      }
-      return createQuery(canonicalMessages, state.workerLanes.includes(lane)
-        ? state : { ...state, workerLanes: [...state.workerLanes, lane] });
     },
     supervisor(runId: string) {
       if (!runId.trim()) throw new Error('Supervisor message selection requires a run id.');
@@ -173,9 +162,8 @@ function createQuery(
           excluded.push({ messageId, reason: 'unsupported_lane' });
           return;
         }
-        const workerHistory = state.workerLanes.includes(lane);
-        if (!workerHistory && state.delegationScopes.length === 0) {
-          excluded.push({ messageId, reason: state.workerLanes.length ? 'scope_mismatch' : 'delegation_not_selected' });
+        if (state.delegationScopes.length === 0) {
+          excluded.push({ messageId, reason: 'delegation_not_selected' });
           return;
         }
 
@@ -185,7 +173,7 @@ function createQuery(
             `Delegation lane message ${message.id ?? '(missing id)'} is missing delegationId or another part of its complete scope.`,
           );
         }
-        if (!workerHistory && !state.delegationScopes.some((candidate) =>
+        if (!state.delegationScopes.some((candidate) =>
           delegationMessageScopesEqual(candidate, scope))) {
           excluded.push({ messageId, reason: 'scope_mismatch' });
           return;
@@ -215,7 +203,6 @@ export function queryAgentMessages(
     includeMain: false,
     entryRouting: [],
     delegationScopes: [],
-    workerLanes: [],
     supervisorRunIds: [],
   });
 }

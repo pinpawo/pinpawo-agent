@@ -7,11 +7,10 @@ import { join } from 'node:path';
 import { petHostContext } from '../worker-compaction/pet-host';
 import { traceSample } from '../worker-compaction/trace';
 import { profileId, subject } from '../worker-progress/subject';
-import { cross, jobs, sampleKey } from './cross-notes';
+import { arm, cross, jobs, sampleKey } from './cross-notes';
 
 process.env.LANGSMITH_TRACING = process.env.LANGCHAIN_TRACING_V2 = 'false';
 const [, , tag, repeats = '2'] = process.argv;
-const arm = 'C';
 const parallel = Number(process.env.EVAL_CONCURRENCY ?? 1);
 assert.equal(process.env.BATCH_LANE ?? process.env.NOTE_LANE ?? process.env.EVIDENCE_LANE, undefined);
 assert.match(tag ?? '', /^[a-z0-9_-]+$/i);
@@ -20,7 +19,7 @@ assert.equal(profileId, 'deepseek-v4-flash');
 const { model, metadata, output } = subject();
 const context = await petHostContext();
 const hash = createHash('sha256').update(JSON.stringify(context));
-for (const file of ['live-notes', 'cross-notes', '../worker-progress/subject']) {
+for (const file of ['live-notes', 'cross-notes', 'worker-briefing', '../worker-progress/subject']) {
   hash.update(readFileSync(new URL('./' + file + '.ts', import.meta.url)));
 }
 const inputs = hash.digest('hex');

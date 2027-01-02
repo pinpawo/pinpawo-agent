@@ -14,7 +14,7 @@ import type { AgentModels } from '../../../types/agent';
 import { defineInstructionDocument } from '../../../types/capability';
 import { defineToolkit, type AgentToolkit } from '../../../types/toolkit';
 import type { SubagentRunInput, SubagentRuntimeContext } from '../../../types/subagent';
-import { getAgentMessageDelegationScope, queryAgentMessages, setAgentMessageMetadata } from '../../messages';
+import { EVIDENCE_LANE, getAgentMessageDelegationScope, queryAgentMessages, setAgentMessageMetadata } from '../../messages';
 import { isDelegationBriefingMessage } from '../delegation/briefing';
 
 import { compileAgentRegistry } from '../registry';
@@ -111,6 +111,47 @@ test('executor uses main history and briefing without replaying child transcript
   assert.equal(result.delivery?.scope.delegationId, 'd1');
   assert.equal(result.delivery?.text, 'Delivered');
   assert.deepEqual(messages.map((message) => message.toDict()), before);
+});
+
+test('only a complete earlier Note batch for this work item enters the model briefing as data', async () => {
+  const request = input();
+  const workItemId = 'w1';
+  const source = { lane: EVIDENCE_LANE, threadId: 'thread1', workItemId, capability: 'general',
+    delegationId: 'prior', runId: 'r0', task: 'Earlier objective' };
+  const payload = 'x'.repeat(12_000) + 'receipt-end';
+  const note = 'intermediate]]>data';
+  const history = [...request.history];
+  for (const [id, meta] of Object.entries({
+    valid: source, foreign: { ...source, capability: 'other' },
+    current: { ...source, delegationId: request.delegation.id },
+    incomplete: { ...source, delegationId: 'partial' },
+  })) {
+    const call = { id: 'read"&', name: 'inspect', args: { file: 'report.txt' } };
+    history.push(setAgentMessageMetadata(new AIMessage({ id, content: id === 'valid' ? note : id,
+      tool_calls: [call] }), meta));
+    history.push(setAgentMessageMetadata(new ToolMessage({ id: id + '-return', tool_call_id: call.id,
+      name: call.name, content: id === 'valid' ? payload : id + '-receipt', artifact: 'private-artifact',
+    }), id === 'incomplete' ? source : meta));
+  }
+  history.push(setAgentMessageMetadata(new AIMessage({ id: 'final', content: 'standalone-final' }), source));
+  const before = history.map(message => message.toDict());
+  const execute = createCapabilityExecutor({ models, runSubagent: async run => {
+    assert.ok(run.delegation);
+    const { briefing, modelHistory } = run.delegation;
+    assert.deepEqual(modelHistory.map(message => message.id), ['user']);
+    assert.equal(briefing.id, run.messages.at(-1)?.id);
+    assert.equal(run.messages.some(message => message.text.includes(payload)), false);
+    assert.ok(briefing.text.includes(payload));
+    assert.ok(briefing.text.includes(JSON.stringify({ file: 'report.txt' })));
+    assert.ok(briefing.text.includes('read&quot;&amp;'));
+    assert.ok(briefing.text.replaceAll(']]]]><![CDATA[>', ']]>').includes(note));
+    for (const excluded of ['foreign-receipt', 'current-receipt', 'incomplete-receipt', 'private-artifact', 'standalone-final']) {
+      assert.equal(briefing.text.includes(excluded), false);
+    }
+    return deliver(run);
+  } });
+  await execute({ ...request, delegation: { ...request.delegation, workItemId }, history }, hostContext());
+  assert.deepEqual(history.map(message => message.toDict()), before);
 });
 
 test('executor returns explicit output without copying subagent messages', async () => {
@@ -434,8 +475,12 @@ test('projected dispatch IDs remain reserved for Worker tools and native history
       assert.ok(ToolMessage.isInstance(receipt) && receipt.tool_call_id);
       assert.notEqual(receipt.tool_call_id, prior.tool_call_id);
       assert.equal(receipt.text, 'ok');
-      assert.ok(result.messages.some(message => ToolMessage.isInstance(message) && message.id === prior.id
-        && message.tool_call_id === prior.tool_call_id));
+      const projected = result.messages.find(message => message.id === prior.id);
+      assert.ok(AIMessage.isInstance(projected) && projected.text.includes(prior.text));
+      assert.equal(getAgentMessageDelegationScope(projected), null);
+      const original = run.messages.find(message => message.id === prior.id);
+      assert.ok(ToolMessage.isInstance(original) && original.tool_call_id === prior.tool_call_id);
+      assert.equal(original, prior);
       return result;
     },
   });

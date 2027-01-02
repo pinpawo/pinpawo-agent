@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { EVIDENCE_LANE, GOAL_LANE, getAgentMessageLane } from '../../../packages/pet-agent/src/agent/messages';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { defineInstructionDocument, type AgentInvocationHint } from '@pinpawo/pet-agent';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
@@ -51,7 +52,9 @@ test('a separate Channel hint reaches planning and Channel context is read befor
   const supervisor = new Model((messages, index) => {
     assert.ok(messages.some(m => m.text.includes(original)), 'Supervisor receives the Channel message');
     assert.ok(messages.some(m => m.text.includes(observedHint!.instruction)), 'Supervisor receives the provider hint');
-    assert.ok(messages.every(m => !m.text.includes(goal)), 'no additional Entry goal in the Supervisor context');
+    const goals = messages.filter(m => getAgentMessageLane(m) === GOAL_LANE);
+    assert.equal(goals.length, 1);
+    assert.ok(goals[0].text.includes(goal));
     const readItem = { capability: 'channel_context', objective: 'Read current conversation background.' };
     const reviewItem = { capability: 'review', objective: 'Review the requested evidence.' };
     if (index === 0) return call('update_plan', { add: [readItem, reviewItem] }, 'plan');
@@ -61,7 +64,7 @@ test('a separate Channel hint reaches planning and Channel context is read befor
       return call('update_plan', { complete: [planWorkForFixture(messages, readItem).item] }, 'accept-context');
     }
     if (index === 3) {
-      assert.ok(messages.some(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability' && m.text.includes(evidence)));
+      assert.ok(messages.some(m => AIMessage.isInstance(m) && getAgentMessageLane(m) === EVIDENCE_LANE && m.text === evidence));
       return call('delegate_capability', planWorkForFixture(messages, reviewItem, 'Use the returned background to review the evidence.'), 'review');
     }
     if (index === 4) {

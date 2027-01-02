@@ -20,7 +20,7 @@ C 同时去掉了说明、目录和当前委派 ID，比较结果反映整段的
 
 ## C 组接入生产后的复测
 
-[Worker 视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)单独返回主历史和本次 briefing。[Worker 历史中间件](../../../packages/pet-agent/src/subagent/workerHistory.ts)把可用的私有证据放在两者之间，预算检查也使用相同顺序。[图级回归](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/handoff.test.ts)核对恢复后首轮和工具调用后的实际输入。[预算评测](budget-handoff-evaluation.ts)按当前 briefing 的 runId 和 delegationId 识别 Worker 调用。
+当时的[历史中间件](https://github.com/pinpawo/pinpawo-agent/blob/7c21323e807d845c6e38ecfc75a197c7a5fa5ea0/packages/pet-agent/src/subagent/workerHistory.ts)把私有证据放在主历史和 briefing 之间。当前[Worker 视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)把已发布的同单 Note 批次附在 briefing 下方。[图级回归](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/handoff.test.ts)核对恢复后首轮和工具调用后的实际输入。[预算评测](budget-handoff-evaluation.ts)按当前 briefing 的 runId 和 delegationId 识别 Worker 调用。
 
 10 个场景各 5 组配对，所有 150 次均可评分。每组首轮非系统消息一致。严格通过同时要求精确交付和正确使用工具。历史编号命中允许夹带其他内容。
 

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AIMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
+import { EVIDENCE_LANE, getAgentMessageDelegationId, getAgentMessageLane } from '../../../packages/pet-agent/src/agent/messages';
 import { planWorkForFixture } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
 import { createChannelPlugin } from '@pinpawo-plugin/channel';
 
@@ -143,9 +144,14 @@ test('capability handoff reaches Channel only through the selected final root re
         if (turn === 1) return call('delegate_capability', planWorkForFixture(messages, item, 'Produce a plan with the chosen handoff.'), `delegate-${run}`);
         const result = [...messages].reverse().find(message => ToolMessage.isInstance(message) && message.name === 'delegate_capability');
         assert.ok(result, 'the final responder receives the real Capability delivery');
-        assert.equal(JSON.parse(result.text).delivery.text, privateDelivery);
+        const delegation = getAgentMessageDelegationId(result);
+        assert.ok(delegation);
+        const reports = messages.filter(m => AIMessage.isInstance(m) && getAgentMessageLane(m) === EVIDENCE_LANE
+          && getAgentMessageDelegationId(m) === delegation);
+        assert.deepEqual(reports.map(m => m.text), [privateDelivery]);
+        assert.equal(JSON.parse(result.text).delivery, undefined);
         if (turn === 2) {
-          boundaryDeliveries.push(JSON.parse(result.text).delivery.text);
+          boundaryDeliveries.push(reports[0].text);
           return call('update_plan', { complete: [planWorkForFixture(messages, item).item] }, `review-${run}`);
         }
         if (run === 0) { arrivedAtFinal = true; await holdFinal; }

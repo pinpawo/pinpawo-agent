@@ -138,8 +138,15 @@ configuration only.
 
 When B and C both start from A, C becomes the live head and the graph can
 still read A and B by ID. The [subgraph regression](../../../services/host/src/fileSaverFork.test.ts)
-covers this sequence through an approval and restart. Worker execution and
-its choice of private history stay unchanged.
+covers this sequence through an approval and restart.
+
+Each [Worker delegation](../agent-runtime/run-scoped-supervisor-session.md#worker-work-item-context)
+uses its own invocation namespace. Approvals resume the existing invocation.
+The [Worker restart test](../../../services/host/src/agent/workerEvidence.test.ts)
+checks that a new delegation reads the published notes from Root without
+forking a previous Worker checkpoint. FileSaver still supports explicit forks.
+A completed invocation can retain its own namespace head after GC. Starting
+fresh limits model input reuse and does not delete earlier data from disk.
 
 The namespace ref publishes the live ID on the first line and retained heads
 on subsequent lines in one atomic replacement. After F forks, a settled

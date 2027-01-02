@@ -9,6 +9,7 @@ import { createOrchestratorGraph } from '../../../../packages/pet-agent/src/agen
 import { buildOrchestratorRunInput } from '../../../../packages/pet-agent/src/agent/orchestrator/state';
 import { call, dispatch, fixture, Script, type Effect } from '../queue-root-fixture';
 import { checkHost } from './host';
+import { assertWorkerBriefing } from './worker-briefing';
 
 test('Root: a note covers its full parallel tool batch, never the next silent delivery', async () => {
   const goal = 'Issue three permits.';
@@ -39,6 +40,9 @@ test('Root: a note covers its full parallel tool batch, never the next silent de
   const direct = act.inputs.at(-1)!;
   const notes = readPublishedNotes(direct);
   assert.equal(notes.length, 1);
+  const followUp = assertWorkerBriefing(subagent.inputs[2], notes);
+  assert.ok(!followUp.text.includes('Two issued.'));
+  assert.deepEqual(followUp.text.match(/WH-[A-F0-9]{8}/g)?.sort(), ledger.slice(0, 2).map(e => e.code).sort());
   const [previous] = notes;
   assert.equal(previous.message_id, published[0].id);
   assert.equal(getAgentMessageDelegationId(published.at(-1)!), ledger[2].delegationId);

@@ -16,6 +16,7 @@ import { FileSaver } from '../../../../services/host/src/fileSaver';
 import { parallelFixture, type Effect } from '../parallel-fixture';
 import { call, dispatch, Script } from '../queue-root-fixture';
 import { serverTurn } from '../review-runtime/answer-host';
+import { assertWorkerBriefing } from './worker-briefing';
 
 const [, , dir, phase, decision] = process.argv;
 assert.ok(decision === 'approve' || decision === 'reject');
@@ -53,8 +54,13 @@ class Issuer extends BaseChatModel {
     const east = this.action === 'issue_east';
     let message: AIMessage;
     if (phase === 'continue') {
-      // Fresh delegation on the same item still inherits its private read.
-      assert.ok(east && messages.some(m => ToolMessage.isInstance(m) && m.name === manifest.name));
+      assert.ok(east);
+      const notes = readPublishedNotes(opening.messages).filter(n => n.capability === 'east');
+      assert.equal(notes.length, 2);
+      const briefing = assertWorkerBriefing(messages, notes);
+      noCodes(messages.slice(0, -1));
+      assert.deepEqual(briefing.text.match(manifestCode), [notes[0].results[0].content]);
+      assert.deepEqual(briefing.text.match(privateCode), notes[1].results[0].content.match(privateCode));
       message = new AIMessage('Nothing further issued.');
     } else if (!ToolMessage.isInstance(last)) {
       noCodes(messages);

@@ -1,12 +1,11 @@
 import { belongsToDelegation, getAgentMessageMetadata } from '../agent/messages/metadata';
 import { workerMessages } from '../agent/messages/worker';
-import { toolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
+import { createWorkerToolProtocolMiddleware, toolProtocolMiddleware } from '../agent/orchestrator/modelInvocation';
 import { readLatestProviderInputTokens, readMessagesTokenUsage } from '../agent/tokenUsage';
 import { AIMessage, SystemMessage, type BaseMessage } from '@langchain/core/messages';
 import { getInteropZodObjectShape, isInteropZodObject } from '@langchain/core/utils/types';
 import { getAgentRuntimeContext } from '../runtime/context';
 import {
-  composeSystemPrompt,
   createSystemPromptMiddleware,
   resolveSystemPromptSections,
 } from '../prompts/systemPrompt';
@@ -20,11 +19,10 @@ import type {
 } from '../types/subagent';
 import { createAgent, type AnyAgentMiddleware } from 'langchain';
 import { readInvocationOutput, readSubagentGuardStopReason } from './guardStop';
-import { StateSchema } from '@langchain/langgraph';
+import { Overwrite, StateSchema } from '@langchain/langgraph';
 import { emitRuntimeEventToStreamWriter } from '../utils/streamWriterEvents';
 import { SUBAGENT_GOVERNING_PROMPT } from './prompts/templates/governing.prompt';
-import { createSubagentBudgetMiddleware, fitsWorkerInput } from './budgetMiddleware';
-import { createWorkerHistory } from './workerHistory';
+import { createSubagentBudgetMiddleware } from './budgetMiddleware';
 import {
   subagentRuntimeContextSchema,
 } from './runtimeContext';
@@ -55,6 +53,12 @@ function ensureSubagentMessageIds(messages: BaseMessage[]) {
   for (const message of messages) {
     if (!message.id) message.id = randomUUID();
   }
+}
+
+// Standalone Subagents have no delegation scope to identify their outputs.
+function excludeInputMessages(messages: BaseMessage[]) {
+  const ids = new Set(messages.map(message => message.id));
+  return (message: BaseMessage) => !ids.has(message.id);
 }
 
 function writeSubagentRuntimeEvent(name: string, data: unknown) {
@@ -109,10 +113,9 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
   const systemPromptSections = resolveSystemPromptSections(runtimeContext, executionSections);
   const systemPrompt = new SystemMessage('');
   const scope = input.delegation?.scope;
-  const injectedIds = new Set(input.messages.map(message => message.id));
   const isCurrentMessage = scope
     ? (message: BaseMessage) => belongsToDelegation(message, scope)
-    : (message: BaseMessage) => !injectedIds.has(message.id);
+    : excludeInputMessages(input.messages);
   const budget = createSubagentBudgetMiddleware({
     maxIterations,
     invocationId: scope?.delegationId ?? runtimeContext.executionScope?.delegationId
@@ -121,15 +124,10 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     generationReserveTokens: input.generationReserveTokens,
     isCurrentMessage,
   });
-  const history = createWorkerHistory(input, messages =>
-    fitsWorkerInput([
-      composeSystemPrompt(systemPrompt, runtimeContext, executionSections, renderWorkerSection), ...messages,
-    ], input.tools, input));
   const middleware: AnyAgentMiddleware[] = [
-    ...(history ? [history] : []),
     budget.guard,
     ...(input.middleware ?? []),
-    toolProtocolMiddleware,
+    scope ? createWorkerToolProtocolMiddleware(input.messages) : toolProtocolMiddleware,
     createSystemPromptMiddleware(executionSections, renderWorkerSection),
     budget.counter,
     budget.handoff,
@@ -141,9 +139,8 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     tools: input.tools,
     systemPrompt,
     contextSchema: subagentRuntimeContextSchema,
-    ...(scope && { checkpointer: true as const }),
     stateSchema: scope ? new StateSchema({
-      ...input.stateSchema?.fields, messages: workerMessages(scope, injectedIds),
+      ...input.stateSchema?.fields, messages: workerMessages(scope),
     }) : input.stateSchema,
     middleware,
   });
@@ -166,17 +163,17 @@ export async function createSubagent(input: SubagentRunInput): Promise<SubagentR
     signal: input.signal ?? input.runnableConfig?.signal,
     recursionLimit: SUBAGENT_HARD_RECURSION_LIMIT,
   };
-  const agentInput = { messages: input.messages };
-  // The ReactAgent convenience invocation merges saved Toolkit fields into new graph input.
-  // A stopped Worker can skip afterAgent. LangGraph applies fresh input only on
-  // a new delegation, so an approval resume keeps its existing call count.
-  const result = scope
-    ? await agent.graph.invoke({ ...agentInput, runModelCallCount: 0 }, config)
-    : await agent.invoke(agentInput, config);
+
+  // The default subgraph inherits the parent's saver for this invocation only.
+  // Overwrite seeds the model view without stamping it as new Worker output.
+  const result = input.delegation
+    ? await agent.graph.invoke({
+      messages: new Overwrite([...input.delegation.modelHistory, input.delegation.briefing]),
+    }, config)
+    : await agent.invoke({ messages: input.messages }, config);
   const latestMessages: BaseMessage[] = result.messages ?? input.messages;
   ensureSubagentMessageIds(latestMessages);
   const invocationMessages = latestMessages.filter(isCurrentMessage);
-  // The summary is input to this Worker, but its cost belongs to this delegation.
   const tokenUsage = readMessagesTokenUsage(invocationMessages);
   const firstResponse = invocationMessages.find(message => AIMessage.isInstance(message)
     && getAgentMessageMetadata(message).runtimeNotice !== 'subagent_budget');

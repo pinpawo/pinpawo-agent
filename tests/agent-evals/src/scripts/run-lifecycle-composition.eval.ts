@@ -21,10 +21,13 @@ import {
   createOrchestratorGraph,
 } from '../../../../packages/pet-agent/src/agent/createAgentRuntime.ts';
 import {
+  EVIDENCE_LANE,
+  getAgentMessageLane,
   getAgentMessageDelegationId,
   getAgentMessageRunId,
   isPublicConversationMessage,
 } from '../../../../packages/pet-agent/src/agent/messages/index.ts';
+import { readPublishedNotes } from '../../../../packages/pet-agent/src/agent/messages/evidence/index.ts';
 import { isDelegationBriefingMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/index.ts';
 import { readCapabilityExecutionPairs } from '../../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts';
 import type { OrchestratorStateType } from '../../../../packages/pet-agent/src/agent/orchestrator/state.ts';
@@ -250,6 +253,9 @@ function recordModel(
           const messages = Array.isArray(input) ? input.filter(BaseMessage.isInstance) : [];
           const briefing = messages.filter(isDelegationBriefingMessage).at(-1);
           const delegationId = briefing ? getAgentMessageDelegationId(briefing) : null;
+          // Supervisor can inspect published Note batches. Entry and new Workers
+          // must never receive these tools as native pairs.
+          const published = role === 'supervisor' ? readPublishedNotes(messages) : [];
           const calls = new Map<string, { name: string; requestMessageId?: string }>();
           const request: ModelRequest = {
             role,
@@ -264,6 +270,9 @@ function recordModel(
               const call = calls.get(message.tool_call_id);
               if (!call || (message.name && call.name !== message.name)) return [];
               calls.delete(message.tool_call_id);
+              if (getAgentMessageLane(message) === EVIDENCE_LANE && published.some(note =>
+                note.message_id === call.requestMessageId && note.scope.delegationId === getAgentMessageDelegationId(message)
+                && note.results.some(result => result.tool_call_id === message.tool_call_id && result.content === message.text))) return [];
               return [{ ...call, toolCallId: message.tool_call_id, resultMessageId: message.id }];
             }),
             toolCalls: [],
@@ -417,9 +426,10 @@ export async function runLifecycleCase(params: {
   if (finalState?.messages) {
     const diagnostic = evaluateLifecycleLaneIsolation(finalState.messages);
     const modelLeaks = requests.filter(request => request.role !== 'worker' && request.privateToolPairs.length > 0).length;
-    const rootLeaks = finalState.messages.filter(message => ToolMessage.isInstance(message)
-      ? toolNames.has(message.name ?? '')
-      : AIMessage.isInstance(message) && message.tool_calls?.some(call => toolNames.has(call.name))).length;
+    // evaluateLifecycleLaneIsolation validates the batches in the Evidence lane above.
+    const rootLeaks = finalState.messages.filter(message => getAgentMessageLane(message) !== EVIDENCE_LANE
+      && (ToolMessage.isInstance(message) ? toolNames.has(message.name ?? '')
+        : AIMessage.isInstance(message) && message.tool_calls?.some(call => toolNames.has(call.name)))).length;
     diagnostic.passed &&= modelLeaks === 0 && rootLeaks === 0;
     diagnostic.details += ` nonWorkerRequestsWithPrivatePairs=${modelLeaks} rootPrivateToolMessages=${rootLeaks}`;
     diagnostics.push(diagnostic);

@@ -1,36 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AIMessage, HumanMessage, RemoveMessage, ToolMessage } from '@langchain/core/messages';
+import { Overwrite, START, StateGraph, StateSchema } from '@langchain/langgraph';
 import { getAgentMessageDelegationScope, setAgentMessageDelegationScope } from './metadata';
 import { collectWorkerEvidence } from './evidence';
-import { selectWorkerHistory } from '../orchestrator/messageViews';
 import { workerMessages } from './worker';
 
-test('Worker delegation follows native replacements, removals and new Root input with a reused ID', () => {
+test('initial model inputs stay out of Worker output across edits and removals', async () => {
   const scope = { lane: 'capability:general' as const, runId: 'run', delegationId: 'current' };
-  const prior = { ...scope, delegationId: 'previous' };
-  const root = new HumanMessage({ id: 'shared', content: 'New request' });
+  const root = new HumanMessage({ id: 'user', content: 'New request' });
   const briefing = new HumanMessage({ id: 'briefing', content: 'Continue' });
-  const merge = workerMessages(scope, new Set([root.id, briefing.id])).reducer;
-  const inherited = merge([
-    setAgentMessageDelegationScope(new AIMessage({ id: 'shared', content: 'Old reply' }), prior),
-    setAgentMessageDelegationScope(new AIMessage({ id: 'work', content: 'Old work' }), prior),
-  ], [root, briefing]);
-  assert.deepEqual(selectWorkerHistory(inherited, scope).map(message => message.id), ['work']);
-  const edited = merge(inherited, [new AIMessage({ id: 'work', content: 'Corrected' })]);
-  assert.deepEqual(getAgentMessageDelegationScope(edited[1]), prior);
-  const removed = merge(edited, [new RemoveMessage({ id: 'work' })]);
   const output = new AIMessage({ id: 'work', content: 'New reply' });
-  const added = merge(removed, [output]);
-  assert.deepEqual(getAgentMessageDelegationScope(added.at(-1)!), scope);
+  const graph = new StateGraph(new StateSchema({ messages: workerMessages(scope) }))
+    .addNode('worker', () => ({ messages: [
+      new HumanMessage({ id: root.id, content: 'Revised request' }),
+      new RemoveMessage({ id: briefing.id! }), output,
+    ] }))
+    .addEdge(START, 'worker').compile();
+  const result = await graph.invoke({ messages: new Overwrite([root, briefing]) });
+  assert.deepEqual(result.messages.map(message => [message.text, getAgentMessageDelegationScope(message)]), [
+    ['Revised request', null], ['New reply', scope],
+  ]);
   assert.equal(getAgentMessageDelegationScope(output), null);
-  assert.deepEqual(selectWorkerHistory(added, scope), []);
 });
 
 test('a resumed Worker publishes a replaced receipt only with its original delegation', () => {
   const scope = { lane: 'capability:general' as const, runId: 'run', delegationId: 'current' };
-  const briefing = new HumanMessage({ id: 'briefing', content: 'Check both permits.' });
-  const reducer = (delegationId: string) => workerMessages({ ...scope, delegationId }, new Set([briefing.id])).reducer;
+  const reducer = (delegationId: string) => workerMessages({ ...scope, delegationId }).reducer;
   const note = (id: string) => new AIMessage({
     id, content: 'Checking ' + id, tool_calls: [{ id: 'reused', name: 'inspect', args: {} }],
   });

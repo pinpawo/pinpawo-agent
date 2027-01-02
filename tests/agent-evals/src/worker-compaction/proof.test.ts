@@ -22,7 +22,7 @@ const { followDelivery } = await import('./proof-supervisor');
 const { replaceDelivery } = await import('./handoff-wording');
 const { digest } = await import('./supervisor-boundary');
 
-test('replay the exact Host decision, keeping historical receipts distinct from new work', async t => {
+test('replay the archived registration decision, keeping historical receipts distinct from new work', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'pet-delivery-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const context = await petHostContext();
@@ -37,7 +37,7 @@ test('replay the exact Host decision, keeping historical receipts distinct from 
     subagentContextWindowTokens: 1_000_000, subagentGenerationReserveTokens: 384_000 };
   const sample = await traceSample(dir, seed, () => runPetRoot('plan', seed, model, context, limits, limits));
   assert.ok(sample.trace);
-  const trace = archivedHandoffFixture(dir, sample.trace);
+  const trace = archivedHandoffFixture(dir, sample.trace, true);
   const last = events(dir, trace).filter(e => e.event === 'model.start').at(-1)!;
   assert.ok(last.messages);
   writeFileSync(join(dir, seed + '.json'), JSON.stringify({ ...sample, trace, key: seed, model: 'deepseek-v4.1-flash' }));

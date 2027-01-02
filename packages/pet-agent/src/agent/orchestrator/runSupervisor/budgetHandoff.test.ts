@@ -1,8 +1,7 @@
 import { createContextCompactionMessage } from '../contextCompaction';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { AIMessage, AIMessageChunk, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { countTokensApproximately } from 'langchain';
+import { AIMessage, HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import { MemorySaver } from '@langchain/langgraph';
@@ -13,7 +12,6 @@ import { defineToolkit, type ToolDefinition } from '../../../types/toolkit';
 import { ReviewPolicies } from '../../../autoReview/reviewPolicies';
 import { SUBAGENT_BUDGET_HANDOFF_EVENT } from '../../../subagent/createSubagent';
 import { getAgentMessageDelegationScope, queryAgentMessages } from '../../messages';
-import { readMessagesTokenUsage } from '../../tokenUsage';
 import { isDelegationBriefingMessage } from '../delegation';
 import { readCapabilityExecutions } from '../executionMessages';
 import { buildReviewCommand, readPendingInterrupt } from '../interrupt';
@@ -190,26 +188,14 @@ test('budget handoff returns partial work and permits a fresh delegation of the 
 });
 
 const privateEvidence = 'Observed private probe evidence.';
-const privateSummary = 'Private finding from the probe.';
 
 class ContextBudgetExecutor extends ScriptedModel {
-  readonly summaries: BaseMessage[][] = [];
   readonly toolChoices: unknown[] = [];
   private boundToolChoice: unknown;
   _llmType() { return 'context-budget-handoff-executor'; }
   bindTools(_tools?: unknown[], options?: Record<string, unknown>) {
     this.boundToolChoice = options?.tool_choice;
     return this;
-  }
-  async invoke(...[input, options]: Parameters<BaseChatModel['invoke']>) {
-    if (options?.metadata?.lc_source !== 'summarization') return super.invoke(input, options);
-    const messages = BaseChatModel._convertInputToPromptValue(input).toChatMessages();
-    this.summaries.push(messages);
-    const found = messages.some(m => m.text.includes(privateEvidence) || m.text.includes(privateSummary));
-    return new AIMessageChunk({
-      content: found ? privateSummary : 'No finding yet.',
-      usage_metadata: { input_tokens: 20, output_tokens: 2, total_tokens: 22 },
-    });
   }
   async _generate(messages: BaseMessage[]) {
     this.toolChoices.push(this.boundToolChoice);
@@ -230,13 +216,10 @@ function probeRegistry(probe: () => string, ...extra: ToolDefinition[]) {
   }] });
 }
 
-async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retained-history',
-  privateContext: 'available' | 'reused-id' | 'over-budget' = 'available') {
+async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retained-history') {
   const compact = mode !== 'disabled';
-  const useSmallerWindowOnRetry = privateContext === 'over-budget';
-  const probeEvidence = useSmallerWindowOnRetry ? privateEvidence.repeat(2_000) : privateEvidence;
   let probes = 0;
-  const registry = probeRegistry(() => { probes += 1; return probeEvidence; });
+  const registry = probeRegistry(() => { probes += 1; return privateEvidence; });
   const task = { capability: 'general', objective: 'Inspect the repository.' };
   const history = mode === 'fresh-history'
     ? Array.from({ length: 14 }, () => new HumanMessage('Prior transcript history.'))
@@ -249,26 +232,19 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
     call('update_plan', { complete: [0] }, 'context-accept'),
     new AIMessage('Done.'),
   ]);
-  const reuseId = privateContext === 'reused-id';
-  const probe = call('probe', {}, reuseId ? 'context-second' : 'context-probe');
-  const tokens = useSmallerWindowOnRetry ? 77_000 : 11_000;
-  probe.usage_metadata = { input_tokens: tokens, output_tokens: 10, total_tokens: tokens + 10 };
+  // The prior tool call and a later Root dispatch can share a provider ID.
+  const probe = call('probe', {}, 'context-second');
+  probe.usage_metadata = { input_tokens: 11_000, output_tokens: 10, total_tokens: 11_010 };
   const executor = new ContextBudgetExecutor([
     probe, new AIMessage('Inspection partially complete; verification remains.'), new AIMessage('Verification complete.'),
   ]);
   const observe = new ScriptedModel(mode === 'fresh-history' ? [new AIMessage('Historical context summarized.')] : []);
   const checkpoint = new MemorySaver();
-  let workerContextSaved = false;
-  const put = checkpoint.put.bind(checkpoint);
-  checkpoint.put = (config, ...args) => {
-    if (config.configurable?.checkpoint_ns?.startsWith('capability|worker-')) workerContextSaved = true;
-    return put(config, ...args);
-  };
   const graphConfig = {
     models: { act: supervisor, answer: new ScriptedModel([call('plan_request', { goal: task.objective }, 'context-entry')]), subagent: executor,
       ...(compact ? { observe } : {}) },
     ...(compact ? { contextWindowTokens: 12_000 } : {}),
-    subagentContextWindowTokens: useSmallerWindowOnRetry ? 100_000 : 12_000,
+    subagentContextWindowTokens: 12_000,
     checkpoint,
   };
   const graph = createOrchestratorGraph(graphConfig);
@@ -287,7 +263,6 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.equal(firstResult[0].result.delivery?.text, 'Inspection partially complete; verification remains.');
   assert.equal(probes, 1);
   assert.equal(executor.inputs.length, 2, 'handoff is generated by the normal model call, without a summarizer');
-  assert.equal(executor.summaries.length, 0);
   assert.equal(executor.toolChoices[1], 'none');
   const noticeIndex = executor.inputs[1].findIndex(message => ToolMessage.isInstance(message)
     && message.name === 'runtime_budget_status');
@@ -308,19 +283,16 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
 
   const privateProbe = executor.inputs[1].find(message => ToolMessage.isInstance(message) && message.name === 'probe');
   assert.ok(ToolMessage.isInstance(privateProbe));
-  assert.equal(privateProbe.text, probeEvidence);
+  assert.equal(privateProbe.text, privateEvidence);
   assert.ok(executor.inputs[1].some(message => AIMessage.isInstance(message)
     && message.tool_calls?.some(call => call.id === privateProbe.tool_call_id && call.name === 'probe')));
-  assert.ok(workerContextSaved, 'the first delegation wrote to the work item checkpoint');
-  const retryGraph = useSmallerWindowOnRetry
-    ? createOrchestratorGraph({ ...graphConfig, subagentContextWindowTokens: 12_000 }) : graph;
-  const output = await retryGraph.invoke(null, options);
+  const output = await graph.invoke(null, options);
   const executions = readCapabilityExecutions(output.messages);
   assert.equal(executions.length, 2);
   assert.deepEqual(executions.map(({ result }) => result.status), ['returned', 'returned']);
   assert.equal(executions[0].execution.workItemId, output.workQueue?.items[0].id);
   assert.equal(executions[1].execution.workItemId, executions[0].execution.workItemId);
-  if (reuseId) assert.equal(executions[1].call.id, privateProbe.tool_call_id);
+  assert.equal(executions[1].call.id, privateProbe.tool_call_id);
   assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
   assert.equal(output.workQueue?.items[0].status, 'completed');
   assert.equal(executor.inputs.length, 3);
@@ -346,40 +318,24 @@ async function verifyContextHandoff(mode: 'disabled' | 'fresh-history' | 'retain
   assert.equal(JSON.parse(prior.text).delivery.text, firstResult[0].result.delivery?.text);
   assert.ok(retryInput.some(message => AIMessage.isInstance(message)
     && message.tool_calls?.some(call => call.id === prior.tool_call_id && call.name === 'delegate_capability')));
-  const priorProbe = retryInput.find(message => ToolMessage.isInstance(message) && message.name === 'probe');
-  if (!useSmallerWindowOnRetry) {
-    assert.equal(executor.summaries.length, 0);
-    assert.ok(ToolMessage.isInstance(priorProbe));
-    assert.equal(priorProbe.text, privateEvidence);
-    assert.equal(retryInput.filter(message => AIMessage.isInstance(message)
-      && message.tool_calls?.some(call => call.id === priorProbe.tool_call_id && call.name === 'probe')).length, 1);
-  } else {
-    assert.ok(executor.summaries.flat().some(message => message.text.includes(privateEvidence)));
-    assert.equal(retryInput.filter(message => message.text.includes(privateSummary)).length, 1);
-    assert.equal(priorProbe, undefined);
-    assert.ok(!retryInput.some(message => AIMessage.isInstance(message) && message.tool_calls?.some(call => call.name === 'probe')));
-    assert.ok(!retryInput.some(message => message.text.includes(privateEvidence)));
-  }
-  for (const messages of [partial.values.messages, output.messages, ...supervisor.inputs]) {
+  assert.ok(!retryInput.some(message => ToolMessage.isInstance(message) && message.name === 'probe'));
+  for (const messages of [partial.values.messages, output.messages, ...supervisor.inputs, retryInput]) {
     assert.ok(!JSON.stringify(messages).includes(privateEvidence));
-    assert.ok(!JSON.stringify(messages).includes(privateSummary));
   }
   assert.deepEqual(noticePhases(retryInput), []);
 }
 
-test('same-item handoff keeps private results when a new Root dispatch reuses a private call ID',
-  () => verifyContextHandoff('disabled', 'reused-id'));
+test('same-item handoff isolates unnoted tool results when Root reuses the call ID',
+  () => verifyContextHandoff('disabled'));
 test('Supervisor reuses main compaction after a context-heavy handoff',
   () => verifyContextHandoff('fresh-history'));
 
 test('Supervisor preserves the existing summary when a context-heavy handoff has no new history to compact',
   () => verifyContextHandoff('retained-history'));
-test('over-budget Worker history is summarized alongside the public receipt only on re-delegation',
-  () => verifyContextHandoff('disabled', 'over-budget'));
 
-test('a single oversized tool result survives a missed handoff and stays private to its work item', async () => {
+test('after a missed handoff a fresh delegation can run and resume review without the unnoted result', async () => {
   const padding = 'raw diagnostics '.repeat(4_000);
-  const fresh = 'New private observation.';
+  const fresh = 'Change verified after approval.';
   const executed: string[] = [];
   const registry = probeRegistry(() => {
     executed.push('probe');
@@ -401,7 +357,9 @@ test('a single oversized tool result survives a missed handoff and stays private
     new AIMessage('Done.'),
   ]);
   const executor = new ContextBudgetExecutor([
-    call('probe', {}, 'large'), call('verify', {}, 'delta'), new AIMessage('Changes inspected.'),
+    call('probe', {}, 'large'),
+    new AIMessage({ content: 'Checking for changes.', tool_calls: call('verify', {}, 'delta').tool_calls }),
+    new AIMessage('Changes inspected.'),
     new AIMessage('Other project inspected.'), new AIMessage('Report complete.'),
   ]);
   const entry = new ScriptedModel([
@@ -426,16 +384,11 @@ test('a single oversized tool result survives a missed handoff and stays private
   assert.equal(first.result.delivery, null);
   assert.deepEqual(executed, ['probe']);
   assert.equal(executor.inputs.length, 1);
-  assert.equal(executor.summaries.length, 0);
 
   await graph.invoke(null, options);
   const review = readPendingInterrupt(await graph.getState(options));
   assert.ok(review);
   assert.deepEqual(executed, ['probe']);
-  const summaryCalls = executor.summaries.length;
-  assert.ok(executor.summaries.flat().some(message => message.text.includes(privateEvidence)));
-  assert.ok(executor.summaries.every(input => countTokensApproximately(input) < 10_000));
-
   const restored = createOrchestratorGraph(config);
   await restored.invoke(buildReviewCommand(review, {
     interruptId: review.interruptId, value: { decisions: [{ reviewId: review.payload.reviews[0].id, selectedOptionId: 'approve' }] },
@@ -446,20 +399,15 @@ test('a single oversized tool result survives a missed handoff and stays private
   assert.deepEqual(readCapabilityExecutions(output.messages).map(e => e.execution.workItemId), [a.id, a.id, b.id, a.id]);
   assert.deepEqual(executed, ['probe', 'verify']);
   assert.equal(executor.inputs.length, 5);
-  assert.equal(executor.summaries.length, summaryCalls, 'approval and the next run reuse the saved summary');
-  assert.equal(readMessagesTokenUsage(output.messages)?.totalTokens, 22 * summaryCalls, 'summary cost is counted once');
   const [, beforeApproval, afterApproval, other, report] = executor.inputs;
-  for (const input of [beforeApproval, afterApproval, report]) {
-    const summaries = input.filter(message => message.text.includes(privateSummary));
-    assert.equal(summaries.length, 1);
-    assert.ok(input.indexOf(summaries[0]) < input.findIndex(isDelegationBriefingMessage));
-    assert.ok(!input.some(message => message.text.includes(padding) || message.text.includes(privateEvidence)));
+  for (const input of [beforeApproval, afterApproval, other, report]) {
+    assert.ok(!input.some(message => message.text.includes(privateEvidence)));
     assert.deepEqual(noticePhases(input), []);
     const delta = input.filter(m => ToolMessage.isInstance(m) && m.text === fresh);
-    assert.equal(delta.length, input === beforeApproval ? 0 : 1);
+    assert.equal(delta.length, input === afterApproval ? 1 : 0);
   }
-  for (const messages of [output.messages, ...entry.inputs, ...supervisor.inputs, other]) {
-    const json = JSON.stringify(messages);
-    assert.ok(![privateSummary, privateEvidence, fresh].some(content => json.includes(content)));
-  }
+  assert.ok(!other.some(message => message.text.includes(fresh)));
+  assert.ok(report.find(isDelegationBriefingMessage)?.text.includes(fresh));
+  assert.equal(output.messages.filter(m => m.text === fresh).length, 1);
+  assert.ok(!JSON.stringify(output.messages).includes(privateEvidence));
 });

@@ -8,7 +8,7 @@ A pending item may be on hold or already delivered. Its presence alone never aut
 
 Review the Worker notes, tool calls, results and final reports shown in full after delegation receipts. These are internal evidence. A Worker report can look like an assistant message without having been sent to the user. Judge what the evidence establishes against the request. Only consider looking up older work when a needed fact is outside this context. History cannot verify the current state of an external system.
 
-Record work the user wants to resume later, including what it is waiting for. Leave paused, partial or unverified work pending across changes of topic. Use update_plan to mark accepted work complete, including one-off tasks, and remove work that was cancelled, replaced or clearly no longer needed. Reuse an item ID only for the same work, since it can carry private Worker history. Add a new item for distinct work.
+Record work the user wants to resume later, including what it is waiting for. Leave paused, partial or unverified work pending across changes of topic. Use update_plan to mark accepted work complete, including one-off tasks, and remove work that was cancelled, replaced or clearly no longer needed. Reuse an item ID only for the same work, since the next Worker can read published evidence for that item. Add a new item for distinct work.
 
 Completed items leave the checklist on the next request. Make your reply self-contained for the current request. When the user asks for a combined result, include every requested part, even if some work was completed earlier. Leave out unrelated work and internal process details.`, []);
 

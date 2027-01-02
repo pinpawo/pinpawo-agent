@@ -25,7 +25,7 @@ Root keeps main messages, Entry routing, accepted goals, Supervisor work and pub
 internal messages stay in the child graph; with a configured checkpointer, they
 use its child namespace. Root receives the paired `delegate_capability` tool result
 and [selected Worker messages](delegation-announces.md). A new delegation starts a fresh execution and
-may inherit its own work item's private history. See
+can read published note batches for the same work item. See
 [execution records](../../../packages/pet-agent/src/agent/orchestrator/executionMessages.ts)
 and the [state and handoff design](../../design/agent-runtime/run-scoped-supervisor-session.md).
 
@@ -209,7 +209,8 @@ summary also covers the main receipt, Supervisor may lack the original text.
 
 Changes to the working directory or authorization generation do not filter
 either source. Queries never replay calls, republish files or change acceptance.
-Entry and Worker views exclude Root's `evidence` lane. The SDK result excludes
+Entry excludes Root's `evidence` lane. The Worker briefing includes selected
+note batches as read-only data. The SDK result excludes
 that lane and Supervisor working messages because query arguments can repeat private text.
 
 Filters combine `kind` (`delivery` or `progress`), `capability`, `work_item_id`,
@@ -245,45 +246,47 @@ instructions and Capability instructions. It exposes only the tools in the
 compiled Capability and forwards the parent runtime context and cancellation.
 The model sees all retained goals in conversation order. Each appears once
 as read-only `run_user_request` context marked with its origin. The task briefing
-contains only the current task and briefing. The selected history must have
-stable message IDs. The Worker and Entry
-share the same rendering of earlier runs' dispatches. The model sees each
-paired result and its status as `previous_execution` data. Current-run pairs
-and the Worker's own tools keep their native protocol. The
-[Worker](../../../packages/pet-agent/src/subagent/workerHistory.ts)
-uses the same order for budget checks and the initial model input. After the
-rendered main history and goals come any eligible private messages from the same work
-item's checkpoint, then the current briefing once. New tool exchanges follow
-the briefing. The [Worker prompt](../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt.ts)
-invites the Worker to describe a key action or check in the same message as its
-tool call. Notes are optional. The Worker still reports results and key evidence
-in its final text.
+contains the current task, briefing and any matching evidence. The selected history must have
+stable message IDs. Root retains the original dispatches. The Worker and Entry
+render each earlier run's paired result and status as `previous_execution` data.
+Current-run pairs and the Worker's own tools keep their native protocol.
+The [tool protocol middleware](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)
+still reserves call IDs from the selected main records when checking new calls.
 
 The Root `capability` node executes each selected item directly. A single
 handoff enters this node once. Parallel dispatch sends one `Send` per item to
 the same node. The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWork.ts)
-uses the work item, capability, thread, working directory and authorization
-generation to select a child namespace. Each new delegation starts with fresh
-[Toolkit state](../../design/toolkits/execution-state.md) and a new model-call budget.
-Resuming an approval preserves the Toolkit fields, model-call count and initial
-history selection for the original delegation.
+fixes the task name and review scope for approval recovery. Each delegation
+uses an independent invocation of the [Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts)
+subgraph with the parent's checkpointer. Approval resumes preserve the
+[Toolkit state](../../design/toolkits/execution-state.md), model-call count
+and messages within that invocation.
 
-The [Worker view](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
-uses `workerHistory(lane)` only inside the isolated work-item checkpoint and
-`delegation(scope)` for new messages. Replies, tool exchanges and attachments
-retain their original lane, run and delegation. On fresh delegation,
-the [private summary](../../../packages/pet-agent/src/subagent/workerSummary.ts)
-can replace the model-visible prefix when the composed request would reach
-the handoff threshold. The summarizer sees the previous summary, matching
-earlier briefs and new private records. It uses the Worker model without tools
-and processes oversized text in order. The child checkpoint retains original
-records, so the next delegation can retry a failed summary. Delivery and
-approval resumption do not trigger summarization.
+The [briefing](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)
+includes complete published note batches from previous delegations with the
+same thread, work item ID and capability. The executor reads the original
+evidence lane independently of main compaction and Supervisor's run selection.
+One `worker_evidence` XML block follows the task in the same human message.
+The note, calls, arguments and paired results appear in full as read-only data.
+They never enter the new tool loop as native calls. A standalone final report
+remains available through the main receipt view.
 
-A summary or history gap created for this delegation precedes the briefing.
-Summary usage counts toward this delegation. The briefing carries the
-delegation ID but has no Worker lane. The [Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
-reads the selected Toolkits' results for this delegation when the Worker returns.
+`Overwrite` initializes `messages` with the rendered Root view and this
+briefing, bypassing the [message reducer](../../../packages/pet-agent/src/agent/messages/worker.ts).
+The briefing carries the delegation ID but has no Worker lane. The reducer
+tags new messages with the current lane, run and delegation. Replacements
+retain the original ownership. Delivery and usage count only messages
+belonging to this delegation.
+
+The [Worker prompt](../../../packages/pet-agent/src/subagent/prompts/templates/governing.prompt.ts)
+encourages a note alongside a key tool call. Notes are optional. The Worker
+reports results and key evidence in its final text. The [Capability runner](../../../packages/pet-agent/src/agent/orchestrator/capabilityExecution/runner.ts)
+reads the selected Toolkits' results when the Worker returns.
+
+The Worker prepares the view at delegation start. Subsequent tool rounds
+append messages. A new delegation never opens an earlier Worker checkpoint
+or requests a private summary. An interrupted tool result that never reached
+Root can therefore be missing on retry, even if the tool already took effect.
 
 ## 7. Current node: answer
 
@@ -308,8 +311,9 @@ The most recent side request stays in the history of its own turn.
 [Role views](../../../packages/pet-agent/src/agent/orchestrator/messageViews/selection.ts)
 render these messages with the original ID and a current-run or previous-run
 origin. The checklist, pending delegation and execution records carry their
-own work data without copying the overall goal. Goal messages stay out of
-public conversation, Toolkit history and the Worker's private evidence.
+own work data without copying the overall goal. Tools can read rendered goals
+in `ToolRuntime.state.messages`. Goals stay out of public conversation and
+the Worker's private evidence.
 
 ## 9. Compaction
 
@@ -352,10 +356,9 @@ A related item can differ from the source item.
 A link neither republishes a file nor changes checklist status. A summary can
 still omit details, and retained evidence continues to occupy checkpoint space.
 
-Capability execution keeps its private transcript
-and requests a final handoff when its context or model-call budget is reached;
-the transcript remains in its checkpoint. Every new delegation has its own
-execution context and call budget. See [subagent budget middleware](../../../packages/pet-agent/src/subagent/budgetMiddleware.ts),
+A Worker requests a final handoff when it reaches its context or model-call
+budget. Each new delegation gets its own execution context and call budget.
+See [subagent budget middleware](../../../packages/pet-agent/src/subagent/budgetMiddleware.ts),
 [prepare and compaction](../../../packages/pet-agent/src/agent/orchestrator/runtime/nodes/prepare.ts)
 and [compaction implementation](../../../packages/pet-agent/src/agent/orchestrator/contextCompaction.ts).
 

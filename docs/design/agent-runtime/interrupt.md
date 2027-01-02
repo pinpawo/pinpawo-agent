@@ -91,11 +91,11 @@ request before refreshing the session summary. A late Stop for the old request
 can re-announce that form. Only a Stop addressed to the current form can end that wait.
 
 A later message enters Entry as a new run. Supervisor can use the current
-checklist and actual deliveries, change the work, or delegate again. The same
-work item can retain its [private Worker history](run-scoped-supervisor-session.md#worker-work-item-context)
-within the existing scope. A new delegation resets Toolkit state and the
-model-call count. An external write that has no recorded receipt
-can still be repeated. Disconnection or shutdown alone does not express a
+checklist and actual deliveries, change the work, or delegate again. On the same
+work item, the new Worker inherits [published note batches](run-scoped-supervisor-session.md#worker-work-item-context).
+A new delegation starts with fresh Toolkit state and a new model-call budget.
+If a tool returned a receipt but the Worker stopped before publishing it to
+Root, retrying can repeat the write. Disconnection or shutdown alone does not express a
 user decision and may leave a genuine review pending.
 
 If the process exits before cleanup, a fresh input can encounter unfinished

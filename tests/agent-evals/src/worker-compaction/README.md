@@ -1,5 +1,11 @@
 # Worker 压缩后是否需要交回 Supervisor
 
+## 当前回归与历史实验
+
+每次委派启动独立 Worker。[生产输入](../../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)把同线程、同工单、同 Capability 已发布的 Note、工具调用及完整回执作为 XML 附在本次 briefing 所在的 HumanMessage 中。主线可见的交付只出现一次。没有 Note 的原始工具结果、旧委派的私有摘要和未交回的执行记录都不会自动进入新委派。[同单续派测试](publication-stress.test.ts)核对两次登记及其回执，[阶段交付测试](../worker-progress/progress.test.ts)对照静默调用和已发布的 Note。
+
+以下记录保留当时的实验条件。通过 [eval.ts](eval.ts) 加载的历史对照在单次试验内按工单保留实际 Worker 消息，由 [carry.ts](carry.ts) 在实验入口构造旧输入。中断样本只保存中断前最后一次模型请求中的记录。该对照可验证历史选择、滚动摘要和损坏样本对决策的影响，不能证明当前实现会恢复旧子图、重用未发布的回执或额外调用摘要模型。复核旧版持久化行为需使用原报告的提交。
+
 [同批工具结果与阶段性发言](../evidence-lane/BATCHES.md)比较同批返回、前一次调用和生产视图，分开发言位置、压缩和实际复核行为。
 
 [交付时发布阶段性记录](../evidence-lane/NOTES.md)比较纯文字、附带前一次或两次调用的效果，分析跨委派和压缩后对旧记录的误信。
@@ -159,8 +165,8 @@
 
 [原生对照](./native.test.ts) 使用项目安装的 LangChain JS 1.5.14、脚本模型、真实 `createSubagent` 和相同的初始历史。对照用消息数触发，以隔离分词差异。[LangChain 文档](https://docs.langchain.com/oss/javascript/langchain/middleware/built-in)描述了两种不同的处理方式。
 
-1. `summarizationMiddleware` 能切分工具交换、调用摘要模型和保留近期上下文。直接挂载会重写整段子图历史，生成的摘要沿用首条 Root 消息 ID。[Worker 的输入筛选](https://github.com/pinpawo/pinpawo-agent/blob/32017d5d5441e36743528c6419ac2fe734eac030/packages/pet-agent/src/subagent/continuation.ts)把它当成继承输入，模型未看到摘要。四次模拟请求的累计输入从 1,000 变成 900，首轮输入从 100 变成 200，调用计数仍然连续。B、D 复用原生摘要逻辑，仅将结果投影到模型视图，给摘要独立 ID。
-2. `contextEditingMiddleware` 保留原始历史和计数，默认可能把历史 `delegate_capability` 的公开交付也清掉。排除该工具后能保留公开交付。C 进一步把编辑限定在私有读取结果。清空结果没有保留其中的业务事实，回查负担可能很高。
+1. `summarizationMiddleware` 能切分工具交换、调用摘要模型和保留近期上下文。生成的摘要沿用首条 Root 消息 ID。早期的 [Worker 输入筛选](https://github.com/pinpawo/pinpawo-agent/blob/32017d5d5441e36743528c6419ac2fe734eac030/packages/pet-agent/src/subagent/continuation.ts)把它当成继承输入，模型未看到摘要。现在每次委派开始时准备一次输入，直接挂载后模型能读到摘要，原公开回执随历史前缀被替换。四次模拟请求的累计输入从 1,000 变成 900，首轮输入从 100 变成 200，调用计数仍然连续。B、D 复用原生摘要逻辑，仅将结果投影到模型视图，给摘要独立 ID。
+2. 直接挂载 `contextEditingMiddleware` 时，`ClearToolUsesEdit` 在请求数组中替换原回执，当前委派的对应消息也失去了正文和委派归属。显式排除 `delegate_capability` 能保留公开回执。两组均未修改传入的 Root 回执，调用计数及用量不变。C 进一步把编辑限定在私有读取结果。清空结果没有保留其中的业务事实，回查负担可能很高。
 
 ## 复跑
 

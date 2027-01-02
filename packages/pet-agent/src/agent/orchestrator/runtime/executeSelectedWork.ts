@@ -4,7 +4,7 @@ import { toolkitReviewBindings } from '../subagentDispatch';
 import { identity } from '../runSupervisor/controlContext';
 import { parallelReturn, type CapabilityTask } from './parallelDelegations';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
-import { getInvokeOptions, getInvokeRegistry, readThreadId, workerOwner } from './config';
+import { getInvokeOptions, getInvokeRegistry, readThreadId } from './config';
 import { createCapabilityExecutionMessage } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
@@ -12,9 +12,9 @@ import { capabilityExecutionInput, readDelegationHandoff } from './delegationHan
 import { restoreRunError, serializeRunError } from './runTermination';
 
 // LangGraph keeps the task's result across a pause, even if the Host config changes.
-const selectWorkerTask = task('selectWorkerTask', async (id: string, capability: string, owner: string, reviewScope: string) => {
+const selectWorkerTask = task('selectWorkerTask', async (delegationId: string, reviewScope: string) => {
   // Host recognizes Worker stream events by the 24-hex task namespace.
-  const digest = identity('worker', id, capability, owner).split(':')[1].slice(0, 24);
+  const digest = identity('worker', delegationId).split(':')[1].slice(0, 24);
   return { name: `worker-${digest}`, reviewScope };
 });
 
@@ -44,7 +44,7 @@ export function createSelectedWorkExecutor(options: CapabilityExecutionOptions) 
     });
     const reviewScope = identity('review', String(!!invokeOptions.reviewCapabilities?.sessionAuthorization),
       ...bindings.map(({ toolkit, toolName }) => JSON.stringify([toolkit.name, toolName])).sort());
-    const selected = await selectWorkerTask(input.workItemId, input.capability, workerOwner(config), reviewScope);
+    const selected = await selectWorkerTask(input.delegationId, reviewScope);
     if (selected.reviewScope !== reviewScope) {
       throw new Error('Tool review settings changed while the delegation was paused. Start a new run.');
     }
@@ -54,7 +54,7 @@ export function createSelectedWorkExecutor(options: CapabilityExecutionOptions) 
       try {
         const execution = await executeCapability({
           capability: compiledCapability,
-          delegation: { id: input.delegationId, runId: state.runId,
+          delegation: { id: input.delegationId, runId: state.runId, workItemId: input.workItemId,
             task: input.task, briefing: input.briefing },
           history: state.messages,
         }, {

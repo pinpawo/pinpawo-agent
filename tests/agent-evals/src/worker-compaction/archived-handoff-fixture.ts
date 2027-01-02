@@ -7,10 +7,22 @@ import type { Recorded } from './supervisor-cut';
 
 // Generate a separate fixture for the studies that replayed a report inside
 // each receipt. Never change the live trace or rescore it as an archived run.
-export function archivedHandoffFixture(dir: string, trace: string) {
-  const rows: (ReturnType<typeof events>[number] & { output?: { messages?: Recorded[] } })[] = events(dir, trace);
+export function archivedHandoffFixture(dir: string, trace: string, replayRegistry = false) {
+  const rows: (ReturnType<typeof events>[number] & { turn?: number; output?: { messages?: Recorded[] } })[] = events(dir, trace);
   const receipts = new Map<string, Recorded>();
+  // The archived proof experiment presented the previous registration pairs
+  // before the next briefing. Reconstruct only its synthetic Worker input.
+  let earlier: Recorded[] = [];
   for (const row of rows) {
+    if (replayRegistry && row.role === 'worker' && row.messages?.some(m => m.name === 'register_shipment')) {
+      if (row.turn === 1) {
+        earlier = row.messages.filter(m => m.lane === 'capability:registry');
+      } else {
+        const briefing = row.messages.findIndex(m => m.source === 'delegation_briefing');
+        assert.ok(briefing > 0 && earlier.length);
+        row.messages.splice(briefing, 0, ...earlier);
+      }
+    }
     for (const result of row.output?.messages ?? []) {
       if (result.name === 'delegate_capability' && result.id) receipts.set(result.id, result);
     }

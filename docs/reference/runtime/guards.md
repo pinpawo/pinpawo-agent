@@ -261,9 +261,9 @@ prose, not to quoted source text. Completed results remain separate from
 unfinished work and its next necessary action.
 
 Toolkits own single-result size limits. Root compacts the main context.
-A fresh delegation can also inherit the same work item's private history.
-The [Worker](context-injection-map.md#6-node-capability-subagent-execution)
-can summarize that history for its own model input.
+A new [Worker delegation](context-injection-map.md#6-node-capability-subagent-execution)
+receives complete published note batches for the same work item. These count
+toward its input budget. There is no extra model call to summarize them.
 
 ## Stop Semantics
 

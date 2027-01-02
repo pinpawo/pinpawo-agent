@@ -1,18 +1,19 @@
+import { recordedLane } from './history';
 import { randomUUID } from 'node:crypto';
 import { HumanMessage, ToolMessage, type BaseMessage } from '@langchain/core/messages';
-import { getAgentMessageMetadata, queryAgentMessages, setAgentMessageMetadata, type DelegationMessageScope }
+import { getAgentMessageMetadata, setAgentMessageMetadata, type DelegationMessageScope }
   from '../../../../packages/pet-agent/src/agent/messages';
 import { isDelegationBriefingMessage } from '../../../../packages/pet-agent/src/agent/orchestrator/delegation/briefing';
 import { isSubagentGuardStopMessage } from '../../../../packages/pet-agent/src/subagent/guardStop';
 import { isPrivateSummary, type Trial } from './budget';
 import { scopeMarker } from './timing';
 
-// Invoked only when a new delegation opens the same native child graph.
+// Only used by the historical replay of a new delegation on the same item.
 // Summarize the prior Worker's own input and results, with no access to the
 // Supervisor's latest decision, fixture ledger or current briefing.
 export async function stageHistory(messages: BaseMessage[], scope: DelegationMessageScope, trial: Trial,
   signal?: AbortSignal) {
-  const history = queryAgentMessages(messages).workerHistory(scope.lane).select().messages
+  const history = recordedLane(messages, scope.lane)
     .filter(m => getAgentMessageMetadata(m).delegationId !== scope.delegationId);
   const latest = history.filter(isPrivateSummary).at(-1);
   const delta = history.slice(latest ? history.indexOf(latest) + 1 : 0)

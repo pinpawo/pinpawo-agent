@@ -20,7 +20,7 @@
 
 [Root](../../../packages/pet-agent/src/agent/orchestrator/state.ts) 和 Supervisor 都用 `workQueue` 保存同一种清单快照。`workQueue.items` 中每项包含 ID、能力、简短目标和状态。Root 用 `runId` 表示当前请求所属轮次，用 `workQueueRunId` 记录最近采用清单的轮次。新请求可以看到上轮待办。Entry 选择 `continue` 时只更新归属，其他路由在 Supervisor 向 Root 提交清单时更新归属。Entry 直接答复时，待办仍归原轮次。
 
-沿用清单时保留 `idPrefix`，裁剪过的清单通过 `nextSerial` 保留下一可分配序号。新清单[根据本轮 ID 生成前缀](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts)，避免同一能力的新工单读取旧 Worker 的私有历史。被移除项只留在本轮快照中，模型和 Host 的清单都不展示它们。
+沿用清单时保留 `idPrefix`，裁剪过的清单通过 `nextSerial` 保留下一可分配序号。新清单[根据本轮 ID 生成前缀](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/state.ts)，避免同一能力的新工单继承旧工单的 Evidence。被移除项只留在本轮快照中，模型和 Host 的清单都不展示它们。
 
 每次 [Supervisor 调用](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/agent.ts)从这份快照恢复 [WorkQueue](work-queue.md)。模型结合对话、压缩摘要、本轮输入与本轮可选的目标消息理解当前请求。临时上下文提供调用提示、能力路由和已披露的文档。即使刚收到相同的 `update_plan` 回执，每次模型请求末尾仍用一条临时 `HumanMessage` 展示最新可见清单。清单和工具回执不额外注入整体目标。临时视图不会写回主消息。末尾消息的呈现方式留待 [#1207](https://github.com/pinpawo/pinpawo-agent/issues/1207) 下一阶段讨论。
 
@@ -53,7 +53,7 @@ Supervisor 自行判断哪些工作独立、哪些需要等待上游结果或避
 
 - 正常审批使用一次 `Command({ resume, update })` 回送整张表单并记录本轮已答的问题。LangGraph 复用已完成分支。Root 按轮次、任务、原生中断 ID 和完整问题内容识别已答项，同 ID 的新问题仍可出现。详见[审批设计](interrupt.md)与[重启复测](../../../tests/agent-evals/src/review-runtime/answer-filters.md)。未知中断由[存储边界校验](../../../packages/pet-agent/src/runtime/validateCheckpointInterrupts.ts)拦截。
 - 用户主动停止时，Host 等原执行退出。等待审批时，用户对当前表单发出 Stop 也走相同的 `endRun`。Root 通过一次状态更新保留已完成分支的写入，清空待执行节点与 `runPendingDelegation`，移除末尾未配对的委派请求。没有恢复旧委派，也不会为了收尾再调用模型或工具。
-- 用户说“继续”或改变目标时，由 Entry 开启新一轮。Supervisor 看到当前清单和已返回的交付，自行决定是否再派工。同一工单的 Worker 仍按原作用域读取私有历史。
+- 用户说“继续”或改变目标时，由 Entry 开启新一轮。Supervisor 看到当前清单和已返回的交付，自行决定是否再派工。再次委派时，Worker 可以读取同一工单已发布的 Note 批次。
 - 如果进程在收尾前退出，下一次新输入到达时，Root 先检查是否留有未结束的委派。没有待审批项时，复用同一次原生状态更新提交已完成分支，再把用户消息交给图。新输入无需拼接旧消息。仍有审批时，Host 等待表单答复。详见 [FileSaver 异常退出对照](../../../tests/agent-evals/src/review-runtime/continuity.md#收尾前进程退出)。
 
 外部工具已经产生副作用而 Worker 回执尚未保存时，检查点无法证明交付。重要写操作仍需工具侧提供幂等或查证能力。已交付也不等于自动勾选完成。
@@ -73,12 +73,13 @@ Worker 按原顺序看到所有保留的目标。每条都标明来源为 Entry 
 Host 为 Root 会话提供 LangGraph checkpointer 和线程 ID，具体 saver 由 Host 选择。
 仓库里的测试和评测可以用 `MemorySaver` 创建独立会话。独立的 Subagent 可直接运行一次。
 
-同一会话线程中，[`selectWorkerTask`](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWork.ts)按工单 ID、能力、工作目录和 Toolkit 授权版本确定 Worker 任务名，并保存审批范围。Root 在恢复时核对审批范围，再由 `task(selected.name)` 执行 Worker。Supervisor 再次委派同一范围内的工单时，新的 Worker 可读取该子图保留的私有消息和摘要。即使使用同一能力，不同工单也不共享这些记录。
+[Root](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWork.ts) 对单次派工和每个并行分支执行相同的流程。`selectWorkerTask` 依据本次委派 ID 固定任务名，同时记录审批范围。Root 核对审批范围后，由 `task(selected.name)` 执行 Worker。同一工单再次派发也有新的 `delegationId`。
 
-每次委派都有独立的 `delegationId`。新委派开始时，Worker 初始化 [Toolkit 执行状态](../toolkits/execution-state.md)和模型调用计数。审批恢复接回同一次委派，保留这两项状态及首次选择私有历史的决定。
+[Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts) 使用 LangGraph 默认的每次调用独立子图，由父图提供 checkpointer。新委派从初始的[Toolkit 状态](../toolkits/execution-state.md)和调用预算开始。审批中断后，框架在同一次委派中恢复消息、Toolkit 字段和调用计数。新委派不查找、分叉或重放旧子图。
 
-Worker [写入消息](../../../packages/pet-agent/src/agent/messages/worker.ts)时为回复、工具调用、回执和附件记录 `lane`、`runId` 和 `delegationId`。主会话输入和 briefing 不带 Worker lane。
-[消息视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts)在该工单的子图内用 `workerHistory(lane)` 选择私有历史，用 `delegation(scope)` 识别本次委派的消息。本次生成的摘要或历史缺口提示放在 briefing 之前，摘要用量计入本次委派。
+[执行器](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) 从 Root 保留的 `evidence` 原件选取同一线程、工单 ID 和能力下其他委派的完整 Note 批次。它按原顺序把 Note、同批调用的名称、参数、调用号及配对结果全文写入当前 briefing 后的 `worker_evidence` XML，作为只读数据。同一条 HumanMessage 只出现一次。先前的独立末次文本仍走主线交付视图。没有 Note 或回执不完整时，该批次不进入新委派。这个范围独立于 Supervisor 的 `directReadRunIds`，也不依赖主线回执是否仍在模型窗口中。
+
+Worker 用 `Overwrite` 初始化本次模型视图，保留输入消息的归属。此后，[消息 reducer](../../../packages/pet-agent/src/agent/messages/worker.ts) 给新增消息标记本次委派的 `lane`、`runId` 和 `delegationId`，替换消息沿用原归属。交付和用量按本次委派的完整作用域结算。
 
 恢复时，[审批中间件](../../../packages/pet-agent/src/agent/orchestrator/toolkitReviewMiddleware.ts)复核待执行的操作。例如[工作目录从 A 切到 B 再切回 A](../../../tests/agent-evals/src/evidence-lane/resume.test.ts)时，两次跨目录批准的操作都收到 `policy_block`。Worker 仍可交付，Supervisor 可以回查与 Note 配对的拦截回执。同一委派的历史结果可能来自不同目录，不能据此推断当前目录的状态。
 
@@ -86,15 +87,13 @@ Worker [写入消息](../../../packages/pet-agent/src/agent/messages/worker.ts)�
 
 [Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts) 自然结束时，执行状态为 `returned`，主线工具回执为 `success`。文本交付只看本次委派新增的最后一条消息。若末条是含非空公开文本、无工具调用且无停止标记的 AI 消息，就以该文本交付。没有新增消息或末条不符合条件时，`delivery` 为 `null`，不回退到更早的回复。
 
-Worker 在预算允许的最后一次模型调用仍可阶段性交付。若下一次调用触发[步数或上下文保护](../../reference/runtime/guards.md#stop-semantics)，执行状态为 `stopped`，主线工具回执为 `error`，`stopReason` 记录具体原因，`delivery` 为 `null`。已写入子图的执行记录仍可供同单续办。Supervisor 结合实际结果和已发布的执行记录决定是否再委派、调整目标或答复用户。
+Worker 在预算允许的最后一次模型调用仍可阶段性交付。若下一次调用触发[步数或上下文保护](../../reference/runtime/guards.md#stop-semantics)，执行状态为 `stopped`，主线工具回执为 `error`，`stopReason` 记录具体原因，`delivery` 为 `null`。Worker 正常交回时，Root 仍可发布已完成的 Note 批次。Supervisor 结合执行结果决定是否再委派、调整目标或答复用户。
 
-同一工单收到新委派时，[`beforeAgent`](../../../packages/pet-agent/src/subagent/workerHistory.ts) 估算主会话视图、私有历史、当前 briefing、系统提示和工具定义的总长度。预算内直接使用私有历史。若加入历史会达到交接阈值，而其余输入仍有余量，Worker 可用[私有摘要](../../../packages/pet-agent/src/subagent/workerSummary.ts)保留此前委派的工作事实、判断依据、未决事项和已有产出物引用。超大返回按顺序分段处理。当前任务由最新 briefing 给出。
-
-后续读取从最近一份有效摘要开始，带上此后新增的工作记录。原始记录仍留在子图。摘要失败或被截断时，在可用空间内向当前 Worker 标明历史缺口，下次委派仍可从原记录重试。没有续派就没有私有压缩，工具回合和审批恢复也不会触发另一次压缩。设计见 [#1183](https://github.com/pinpawo/pinpawo-agent/issues/1183)。
+Root 的主线压缩和 Worker 本次执行的预算保护继续生效。新委派不为历史额外调用模型。完整 Note 批次也占输入预算。强停或进程退出时，尚未交回 Root 的结果不会进入下一次委派。若工具已产生外部副作用，重试可能重复执行。见[停止与继续评测](../../../tests/agent-evals/src/review-runtime/continuity.md)和[文件重载测试](../../../services/host/src/agent/workerEvidence.test.ts)。
 
 ### 消息归属
 
-[Agent Messages](../../../packages/pet-agent/src/agent/messages/index.ts) 统一管理消息归属、作用域、按原始时序选择、工具协议和选择诊断。Root 和 Worker 子图仍由各自的 reducer 写入检查点。[角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)决定读哪些 lane、哪些轮次保留原生调用对，以及如何呈现目标和旧委派。模型调用侧再组装清单、briefing 和本次工具交互。
+[Agent Messages](../../../packages/pet-agent/src/agent/messages/index.ts) 统一管理消息归属、作用域、按原始时序选择、工具协议和选择诊断。Root 和 Worker 子图各自保存消息。[角色视图](../../../packages/pet-agent/src/agent/orchestrator/messageViews/index.ts)决定读哪些 lane、哪些轮次保留原生调用对，以及如何呈现目标和旧委派。
 
 | 消息 | 可见范围 |
 | --- | --- |
@@ -102,9 +101,9 @@ Worker 在预算允许的最后一次模型调用仍可阶段性交付。若下�
 | Entry 路由调用、确认和错误回执 | `entry_routing` lane，Entry 只看本轮纠错。运行时根据本轮路由回执选择 Supervisor 视图，Supervisor 和 Worker 模型均不接收路由对 |
 | Entry 明确交接的目标 | `goal` lane，Entry 不读取，Supervisor 只取本轮目标，Worker 读取全部保留目标 |
 | 委派调用与结果 | 主会话中的原生调用对。工具回执的 `artifact` 保存执行状态、可空的 `delivery` 和已发布的文件引用 |
-| Worker 私有工具调用和回执 | 工单的 Worker 子图内按 `capability:<name>` 记录。同单继承私有历史，本次委派按完整作用域提取 |
-| Worker 的 Note、同批工具调用与回执、有效的最终文本 | Root 的 `evidence` lane。Supervisor 直接读取所选轮次，Entry 和 Worker 不读取该 lane |
-| Worker 私有摘要、内部推理和附件正文 | 执行记录查询不返回这些内容 |
+| Worker 私有工具调用和回执 | 仅在本次委派的子图内按 `capability:<name>` 记录，按完整作用域提取 |
+| Worker 的 Note、同批工具调用与回执、有效的最终文本 | Root 的 `evidence` lane。Supervisor 直接读取所选轮次，Worker 只继承同工单的完整 Note 批次，Entry 不读取 |
+| Worker 内部推理和附件正文 | 执行记录查询不返回这些内容 |
 | Supervisor 内部控制、确认及查询消息 | Root 的 `supervisor` lane，按 run 归属。委派请求及回执单独进入主会话 |
 
 ### Agent Messages 的证据查询
@@ -169,9 +168,9 @@ Supervisor 的新消息会写回 Root。[消息 ID 检查](../../../packages/pet
 
 [Capability](../../../packages/pet-agent/src/agent/orchestrator/messageViews/capability.ts) 的模型视图选择主会话视图和全部保留的目标，单独传递本次 briefing。
 Worker 与 Entry 共用历史派发的结果视图，旧 run 的完整调用对只显示带状态的 `previous_execution`，本轮已配对的派发及 Worker 自己的工具交互保留原生形式。
-[Worker](../../../packages/pet-agent/src/subagent/createSubagent.ts) 按主会话视图、可用的私有历史、本次 briefing 和本次工具交互的顺序组装模型输入。检查点和[工具协议检查](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)仍使用选中的原始记录。
+Root 保留主会话原件。Worker 的 `messages` 依次写入渲染后的主会话及目标视图、含同单证据的本次 briefing，后续工具交互直接追加。[工具协议检查](../../../packages/pet-agent/src/agent/orchestrator/modelInvocation.ts)为新调用分配 ID 时仍保留所选主会话原件中的调用 ID，包括仅以数据呈现的旧委派。
 Worker 的系统提示省去当前委派 ID、历史交付目录及查找说明。当前身份保留在 briefing 元数据和执行上下文中，历史交付随回执展示。
-四个视图共用[选择诊断](../../../packages/pet-agent/src/agent/messages/projection.ts)，每次选择记录工具协议过滤后可见的 Root 历史 ID、排除原因和转为数据的调用与结果 ID。临时上下文、工具循环新增消息及 Worker 私有历史不计入这个范围。字段见[上下文注入图](../../reference/runtime/context-injection-map.md#history-selected-for-each-role)。
+四个视图共用[选择诊断](../../../packages/pet-agent/src/agent/messages/projection.ts)，每次选择记录工具协议过滤后可见的 Root 历史 ID、排除原因和转为数据的调用与结果 ID。临时上下文、工具循环新增消息及 briefing 内嵌的 Note 批次不计入这个范围。字段见[上下文注入图](../../reference/runtime/context-injection-map.md#history-selected-for-each-role)。
 
 ### P1 行为基线
 
@@ -235,4 +234,4 @@ Root 按原顺序保留主会话原件，包括委派调用和回执。压缩标
 - [Root 交接与恢复测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/handoff.test.ts)覆盖审批、重启、重试与不同工单的 Worker 隔离。
 - [清单和预算测试](../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/workQueues.test.ts)覆盖非首项派工、预算耗尽、审批拒绝和能力不可用。
 - [真实 Root 图的模型对照](../../../tests/agent-evals/src/queue-root.md)记录相同输入下的副作用、回复和跨轮恢复，包括失败样本与实验边界。
-- [并行委派对照](../../../tests/agent-evals/src/parallel.md)覆盖真实 Worker 并行、依赖、审批与中断。[Host 恢复测试](../../../services/host/src/agent/parallelReview.test.ts)另用文件检查点验证整批审批及中断重开。[停止与继续评测](../../../tests/agent-evals/src/review-runtime/continuity.md)覆盖同工单再委派、私有上下文和改目标。
+- [并行委派对照](../../../tests/agent-evals/src/parallel.md)覆盖真实 Worker 并行、依赖、审批与中断。[Host 恢复测试](../../../services/host/src/agent/parallelReview.test.ts)另用文件检查点验证整批审批及中断重开。[停止与继续评测](../../../tests/agent-evals/src/review-runtime/continuity.md)覆盖同工单再委派、未发布结果和改目标。

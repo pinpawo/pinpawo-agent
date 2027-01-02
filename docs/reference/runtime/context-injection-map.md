@@ -259,7 +259,9 @@ invites the Worker to describe a key action or check in the same message as its
 tool call. Notes are optional. The Worker still reports results and key evidence
 in its final text.
 
-The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWorkTool.ts)
+The Root `capability` node executes each selected item directly. A single
+handoff enters this node once. Parallel dispatch sends one `Send` per item to
+the same node. The [Worker task](../../../packages/pet-agent/src/agent/orchestrator/runtime/executeSelectedWork.ts)
 uses the work item, capability, thread, working directory and authorization
 generation to select a child namespace. Each new delegation starts with fresh
 [Toolkit state](../../design/toolkits/execution-state.md) and a new model-call budget.

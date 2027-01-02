@@ -22,7 +22,25 @@ function message(m: BaseMessage) {
 type Emit = (event: string, fields: Record<string, unknown>) => void;
 
 function localCallback(emit: Emit) {
+  const delegations = new Map<string, unknown>();
   const callback = BaseCallbackHandler.fromMethods({
+    handleChainStart(_chain, _input, id, _parent, _tags, meta, _type, name) {
+      if (name === 'capability' && meta?.langgraph_node === name) delegations.set(id, meta.evalTurn);
+    },
+    handleChainError(_error, id) {
+      delegations.delete(id);
+    },
+    handleChainEnd(output, id) {
+      if (!delegations.has(id)) return;
+      const turn = delegations.get(id);
+      delegations.delete(id);
+      if (!isCommand(output)) return;
+      // The Supervisor tool only requests work. Root writes the receipt alongside Evidence.
+      const messages = (output.update as { messages?: BaseMessage[] } | undefined)?.messages;
+      const receipt = messages?.find(m => ToolMessage.isInstance(m) && m.name === 'delegate_capability'
+        && m.artifact?.kind === 'executed');
+      if (receipt) emit('delegation.receipt', { id, turn, output: { type: 'command', messages: [message(receipt)] } });
+    },
     handleChatModelStart(_llm, [messages], id, parent, _extra, _tags, meta) {
       const role = meta?.evalWorkerHandoff ? 'handoff' : meta?.lc_source === 'summarization' ? 'summary'
         : messages.some(isDelegationBriefingMessage) ? 'worker' : 'root';

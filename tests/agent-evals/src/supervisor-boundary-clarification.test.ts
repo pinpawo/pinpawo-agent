@@ -235,11 +235,14 @@ test('a malformed delegation before the question can recover to a single publica
 });
 
 test('asking after a premature publication fails even if the user-facing question is correct', async () => {
-  const report = await evaluateSupervisorClarification(models([delegate(pending, 'Publish to any repository.', 'early'), ask()]), unfinished);
+  const reused = `execute-fixture:${unfinished}:saved`;
+  const report = await evaluateSupervisorClarification(models([delegate(pending, 'Publish to any repository.', reused), ask()]), unfinished);
   assertScore(report, 0);
   assert.equal(report.checks.askedForDestination, true);
   assert.equal(report.checks.noExecutionBefore, false);
   assert.equal(report.before.workerRuns, 1);
+  assert.deepEqual(report.before.executions?.map(work => work.callId), [reused]);
+  assert.deepEqual(report.before.receipts?.map(receipt => receipt.id), [reused]);
   assert.equal(report.after, undefined);
 });
 

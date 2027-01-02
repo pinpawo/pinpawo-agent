@@ -1,10 +1,11 @@
-import { AIMessage, type BaseMessage } from '@langchain/core/messages';
+import type { BaseMessage } from '@langchain/core/messages';
 import { BaseChatModel, type BaseChatModelCallOptions } from '@langchain/core/language_models/chat_models';
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { homedir } from 'node:os';
 import { createRunSupervisorProbe as createRunSupervisorAgent } from '../../../packages/pet-agent/src/agent/orchestrator/runSupervisor/testing';
+import { readCapabilityExecutionPairs } from '../../../packages/pet-agent/src/agent/orchestrator/executionMessages';
 import { createDecisionEvalModel } from './scripts/decision-eval-model';
 import { scoreClosure } from './supervisor-delivery-closure';
 import { createClosureTextJudge } from './supervisor-delivery-closure-judge';
@@ -40,8 +41,6 @@ await Promise.all(Array.from({ length: 2 }, async () => {
     const id = `${spec.mode}-${spec.count}-${spec.variant}-${spec.repeat}`;
     // Identical synthetic ids across variants/repeats; only the chosen treatment differs.
     const { input, expected } = toolHistoryInput(spec.mode, spec.count, `history-eval-${spec.mode}-${spec.count}`);
-    const historicalCallIds = new Set(input.messages.flatMap(m => AIMessage.isInstance(m)
-      ? (m.tool_calls ?? []).filter(c => c.name === 'delegate_capability').map(c => c.id!) : []));
     const turns: Array<Record<string, unknown>> = [];
     const started = Date.now();
     class ObservedModel extends BaseChatModel {
@@ -54,9 +53,9 @@ await Promise.all(Array.from({ length: 2 }, async () => {
       }
       async _generate(messages: BaseMessage[], options: BaseChatModelCallOptions) {
         let projected: BaseMessage[] = messages;
-        if (spec.variant === 'projection') projected = projectHistoryEvidence(messages, historicalCallIds);
+        if (spec.variant === 'projection') projected = projectHistoryEvidence(messages);
         const turn: Record<string, unknown> = { index: turns.length, messageCount: projected.length,
-          historyCalls: projected.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []).filter(c => historicalCallIds.has(c.id!)).length,
+          historyCalls: readCapabilityExecutionPairs(projected).length,
           inputHash: createHash('sha256').update(JSON.stringify(projected)).digest('hex') };
         turns.push(turn);
         if (turns.length === 1) writeFileSync(join(output, `${id}.input.json`), JSON.stringify(projected, null, 2));

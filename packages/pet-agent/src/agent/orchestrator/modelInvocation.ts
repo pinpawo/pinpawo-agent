@@ -16,30 +16,47 @@ type InvokableMessageModel<TOutput extends BaseMessage> = {
   ): Promise<TOutput>;
 };
 
-export function prepareModelResponse(
-  response: AIMessage,
-  history: readonly BaseMessage[],
-  reservedToolCallIds: readonly string[] = [],
-): AIMessage {
+/** Worker dispatch still checks prior receipts when selecting pending calls. */
+export function prepareModelResponse(response: AIMessage, history: readonly BaseMessage[]): AIMessage {
   const message = checkModelToolCalls(response);
   const calls = message.tool_calls;
   if (!calls?.length) return message;
 
-  // Separate from batch validation. Keep the existing history guard until
-  // consumers can distinguish already-settled receipts from a fresh call.
-  const used = new Set([...reservedToolCallIds, ...history.flatMap(readMessageToolCallIds)]);
+  const used = new Set(history.flatMap(readMessageToolCallIds));
   if (!calls.some(call => used.has(call.id!))) return message;
   return rewriteToolCalls(message, new Map(calls.map(call => [
     call, used.has(call.id!) ? { ...call, id: `call_${randomUUID()}` } : call,
   ])));
 }
 
+// LangGraph replaces a row with a matching message ID, even for a final
+// answer. Keep every new model turn append-only without changing its call IDs.
+function ensureNewMessageId(
+  reply: AIMessage,
+  history: readonly BaseMessage[],
+  rootMessageIds?: ReadonlySet<string>,
+): AIMessage {
+  if (!reply.id || (!rootMessageIds?.has(reply.id) && !history.some(message => message.id === reply.id))) return reply;
+  const appended = new AIMessage({
+    id: randomUUID(), name: reply.name, tool_calls: reply.tool_calls,
+    content: Array.isArray(reply.content) ? [...reply.content] : reply.content,
+    invalid_tool_calls: reply.invalid_tool_calls, additional_kwargs: reply.additional_kwargs,
+    response_metadata: reply.response_metadata, usage_metadata: reply.usage_metadata,
+  });
+  if (appended.tool_calls?.length !== reply.tool_calls?.length) {
+    throw new ToolCallProtocolError('Changing the message ID introduced additional tool calls.');
+  }
+  return appended;
+}
+
 /**
  * Filter incomplete tool pairs and order linked attachments only in model input,
- * never in canonical state. Check new responses against the full agent state
- * and any call IDs reserved outside it (e.g. Root history hidden from Supervisor).
+ * never in canonical state. Check message IDs before publishing the response.
  */
-export function createToolProtocolMiddleware(reservedToolCallIds: readonly string[] = []) {
+function createToolProtocolMiddleware(
+  prepareCalls: typeof prepareModelResponse,
+  rootMessageIds?: ReadonlySet<string>,
+) {
   return createMiddleware({
     name: 'ToolProtocol',
     wrapModelCall: async (request, handler) => {
@@ -49,25 +66,18 @@ export function createToolProtocolMiddleware(reservedToolCallIds: readonly strin
       });
       if (!AIMessage.isInstance(response)) return response;
       const history = request.state.messages;
-      // Even a final answer must append. Reusing an action's message ID would
-      // replace it in place and leave its receipt as the last message.
-      const reply = prepareModelResponse(response, history, reservedToolCallIds);
-      if (!reply.id || !history.some(message => message.id === reply.id)) return reply;
-      const appended = new AIMessage({
-        id: randomUUID(), name: reply.name, tool_calls: reply.tool_calls,
-        content: Array.isArray(reply.content) ? [...reply.content] : reply.content,
-        invalid_tool_calls: reply.invalid_tool_calls, additional_kwargs: reply.additional_kwargs,
-        response_metadata: reply.response_metadata, usage_metadata: reply.usage_metadata,
-      });
-      if (appended.tool_calls?.length !== reply.tool_calls?.length) {
-        throw new ToolCallProtocolError('Changing the message ID introduced additional tool calls.');
-      }
-      return appended;
+      return ensureNewMessageId(prepareCalls(response, history), history, rootMessageIds);
     },
   });
 }
 
-export const toolProtocolMiddleware = createToolProtocolMiddleware();
+export const toolProtocolMiddleware = createToolProtocolMiddleware(prepareModelResponse);
+
+export function createSupervisorToolProtocolMiddleware(rootMessages: readonly BaseMessage[]) {
+  // Supervisor writes back to Root even when its model sees only a subset of the rows.
+  const rootMessageIds = new Set(rootMessages.map(message => message.id).filter(id => id !== undefined));
+  return createToolProtocolMiddleware(checkModelToolCalls, rootMessageIds);
+}
 
 /** Apply the same model-input tool pairing as createAgent. */
 export async function invokeOrchestratorModel<TOutput extends BaseMessage>(
@@ -75,7 +85,7 @@ export async function invokeOrchestratorModel<TOutput extends BaseMessage>(
   input: {
     systemMessage: SystemMessage;
     messages: readonly BaseMessage[];
-    /** Every message the response's tool call IDs must not collide with; defaults to `messages`. */
+    /** Check message.id against the full state, including rows hidden from the model. */
     history?: readonly BaseMessage[];
   },
   runnableConfig?: LangGraphRunnableConfig,
@@ -84,5 +94,6 @@ export async function invokeOrchestratorModel<TOutput extends BaseMessage>(
     composeSystemPrompt(input.systemMessage, getAgentRuntimeContext(runnableConfig)),
     ...toolProtocolSafeMessages(input.messages),
   ], runnableConfig);
-  return AIMessage.isInstance(response) ? prepareModelResponse(response, input.history ?? input.messages) : response;
+  if (!AIMessage.isInstance(response)) return response;
+  return ensureNewMessageId(checkModelToolCalls(response), input.history ?? input.messages);
 }

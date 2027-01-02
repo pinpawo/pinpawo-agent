@@ -43,7 +43,7 @@ const executionRecordSchema = z.discriminatedUnion('kind', [
 export type CapabilityExecutionResultRecord = z.infer<typeof executionResultSchema>;
 export type CapabilityExecutionRecord = z.infer<typeof executionRecordSchema>;
 
-/** The one writer of an executed delegation result, shared by the tool and fixtures. */
+/** The one writer of an executed delegation result, shared by Root and fixtures. */
 export function createCapabilityExecutionMessage(params: {
   callId: string;
   messageId?: string;
@@ -143,26 +143,20 @@ function validateReceipt(call: ToolCall, metadata: AgentMessageMetadata, resultM
 
 /**
  * A read-only view of settled Root tool pairs, including pre-execution rejections.
- * Calls without a result yet cannot prove a work item settled.
+ * Root publishes one request followed by its receipt, then any Evidence.
+ * A later dispatch can reuse the call ID, even in the same run.
  */
 export function readCapabilityExecutionPairs(messages: readonly unknown[]) {
-  const results = new Map<string, ToolMessage>();
-  for (const message of messages) {
-    if (!message || !ToolMessage.isInstance(message as BaseMessage)) continue;
-    const receipt = message as ToolMessage;
-    const runId = getAgentMessageRunId(receipt);
-    if (runId && !getAgentMessageMetadata(receipt).lane && receipt.name === DELEGATE_CAPABILITY_TOOL_NAME) {
-      results.set(`${runId}:${receipt.tool_call_id}`, receipt);
-    }
-  }
-  return messages.flatMap((value) => {
+  return messages.flatMap((value, index) => {
     if (!value || !AIMessage.isInstance(value as BaseMessage)) return [];
     const callMessage = value as AIMessage;
     const invocation = readCapabilityExecutionCall(callMessage);
     if (!invocation) return [];
     const { call, metadata } = invocation;
-    const resultMessage = results.get(`${metadata.runId}:${call.id}`);
-    if (!resultMessage) return [];
+    const resultMessage = messages[index + 1] as BaseMessage | undefined;
+    if (!resultMessage || !ToolMessage.isInstance(resultMessage)
+      || resultMessage.name !== call.name || resultMessage.tool_call_id !== call.id
+      || getAgentMessageMetadata(resultMessage).lane || getAgentMessageRunId(resultMessage) !== metadata.runId) return [];
     const record = parseExecutionRecord(resultMessage);
     validateReceipt(call, metadata, resultMessage, record);
     return [{ call, metadata, callMessage, resultMessage, record }];
@@ -171,7 +165,11 @@ export function readCapabilityExecutionPairs(messages: readonly unknown[]) {
 
 /** Execution evidence excludes calls refused before execution. */
 export function readCapabilityExecutions(messages: readonly unknown[]) {
-  return readCapabilityExecutionPairs(messages).flatMap(({ call, metadata, resultMessage, record }) => {
+  return executionsFromPairs(readCapabilityExecutionPairs(messages));
+}
+
+export function executionsFromPairs(pairs: ReturnType<typeof readCapabilityExecutionPairs>) {
+  return pairs.flatMap(({ call, metadata, resultMessage, record }) => {
     if (record.kind !== 'executed') return [];
     const { execution, result } = record;
     return [{ call, metadata, messageId: resultMessage.id!, execution, result }];

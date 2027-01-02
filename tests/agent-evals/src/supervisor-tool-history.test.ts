@@ -18,10 +18,8 @@ for (const mode of ['entry', 'boundary'] as const) {
 
 test('evidence projection preserves execution payloads, identity, metadata and canonical history', () => {
   const { input } = toolHistoryInput('boundary', 2, 'fixture');
-  const calls = input.messages.flatMap(m => AIMessage.isInstance(m) ? m.tool_calls ?? [] : []);
-  const ids = new Set(calls.map(c => c.id!));
   const snapshot = JSON.stringify(input.messages);
-  const projected = projectHistoryEvidence(input.messages, ids);
+  const projected = projectHistoryEvidence(input.messages);
   assert.equal(projected.length, input.messages.length);
   assert.equal(projected.some(m => ToolMessage.isInstance(m) || (AIMessage.isInstance(m) && m.tool_calls?.length)), false);
   for (let i = 0; i < input.messages.length; i++) {
@@ -37,12 +35,14 @@ test('evidence projection preserves execution payloads, identity, metadata and c
   assert.equal(JSON.stringify(input.messages), snapshot);
 });
 
-test('projection leaves live invalid calls and error feedback intact for normal recovery', () => {
-  const call = new AIMessage({ content: '', tool_calls: [{ id: 'live', name: 'delegate_capability', args: { briefing: 'Execute the current planned task and return evidence.' } }] });
-  const error = new ToolMessage({ name: 'delegate_capability', tool_call_id: 'live', status: 'error', content: 'Unavailable tool' });
-  const output = projectHistoryEvidence([call, error], new Set(['old']));
-  assert.equal(output[0], call);
-  assert.equal(output[1], error);
+test('projection preserves a live invalid call and its error when the call ID matches history', () => {
+  const { input } = toolHistoryInput('boundary', 0, 'fixture');
+  const id = readCapabilityExecutions(input.messages)[0].call.id!;
+  const call = new AIMessage({ content: '', tool_calls: [{ id, name: 'delegate_capability', args: { briefing: 'Execute the current planned task and return evidence.' } }] });
+  const error = new ToolMessage({ name: 'delegate_capability', tool_call_id: id, status: 'error', content: 'Unavailable tool' });
+  const output = projectHistoryEvidence([...input.messages, call, error]);
+  assert.equal(output.at(-2), call);
+  assert.equal(output.at(-1), error);
 });
 
 test('resume fixture ends with fresh continue input and keeps the saved pending plan', () => {

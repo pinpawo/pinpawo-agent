@@ -1,13 +1,11 @@
-import { tool, type ToolRuntime } from '@langchain/core/tools';
-import { Command, getConfig, isGraphBubbleUp, task } from '@langchain/langgraph';
+import { Command, getConfig, isGraphBubbleUp, task, type LangGraphRunnableConfig } from '@langchain/langgraph';
 import { evidenceMessages } from '../../messages/evidence';
 import { toolkitReviewBindings } from '../subagentDispatch';
 import { identity } from '../runSupervisor/controlContext';
-import { delegateCapabilitySchema } from '../runSupervisor/protocol';
 import { parallelReturn, type CapabilityTask } from './parallelDelegations';
 import { createCapabilityExecutor, type CapabilityExecutionOptions } from '../capabilityExecution';
 import { getInvokeOptions, getInvokeRegistry, readThreadId, workerOwner } from './config';
-import { createCapabilityExecutionMessage, DELEGATE_CAPABILITY_TOOL_NAME } from '../executionMessages';
+import { createCapabilityExecutionMessage } from '../executionMessages';
 import { createCapabilityCatalog } from '../runSupervisor/capabilityCatalog';
 import { CapabilityUnavailableError } from './capabilityError';
 import { capabilityExecutionInput, readDelegationHandoff } from './delegationHandoff';
@@ -20,20 +18,20 @@ const selectWorkerTask = task('selectWorkerTask', async (id: string, capability:
   return { name: `worker-${digest}`, reviewScope };
 });
 
-/** Root executes the work already selected by Supervisor. */
-export function createExecuteSelectedWorkTool(options: CapabilityExecutionOptions) {
+/** A direct handoff and each Send carry exactly one selection for Root to execute. */
+export function createSelectedWorkExecutor(options: CapabilityExecutionOptions) {
   const executeCapability = createCapabilityExecutor(options);
-  return tool(async (_args, runtime: ToolRuntime<CapabilityTask, Record<string, unknown>>) => {
-    const state = runtime.state;
-    const work = runtime.toolCallId ? readDelegationHandoff(state, runtime.toolCallId) : null;
-    if (!work) {
+  return async (state: CapabilityTask, config: LangGraphRunnableConfig) => {
+    const callId = state.runPendingDelegation?.toolCallId;
+    const work = readDelegationHandoff(state);
+    if (!callId || !work) {
       throw new Error('Capability execution requires a matching Supervisor handoff.');
     }
-    const registry = getInvokeRegistry(runtime.config);
-    const invokeOptions = getInvokeOptions(runtime.config);
+    const registry = getInvokeRegistry(config);
+    const invokeOptions = getInvokeOptions(config);
     // The same catalog the Supervisor planned from decides what may execute.
     const catalog = createCapabilityCatalog({ registry, allowedCapabilityNames: invokeOptions.allowedCapabilityNames });
-    const input = capabilityExecutionInput(work, state.runId, state.runIterationCount, runtime.toolCallId);
+    const input = capabilityExecutionInput(work, state.runId, state.runIterationCount, callId);
     const compiledCapability = registry.capabilities.find(({ capability }) => capability.name === input.capability);
     if (!compiledCapability || !catalog.capabilityNames.includes(input.capability)) {
       throw new CapabilityUnavailableError(work.item.id);
@@ -46,7 +44,7 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     });
     const reviewScope = identity('review', String(!!invokeOptions.reviewCapabilities?.sessionAuthorization),
       ...bindings.map(({ toolkit, toolName }) => JSON.stringify([toolkit.name, toolName])).sort());
-    const selected = await selectWorkerTask(input.workItemId, input.capability, workerOwner(runtime.config), reviewScope);
+    const selected = await selectWorkerTask(input.workItemId, input.capability, workerOwner(config), reviewScope);
     if (selected.reviewScope !== reviewScope) {
       throw new Error('Tool review settings changed while the delegation was paused. Start a new run.');
     }
@@ -79,9 +77,8 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
     })();
     if (outcome.failure) throw executionError ?? restoreRunError(outcome.failure);
     const { execution } = outcome;
-    // Native Command tool pattern: use the injected call ID for the actual result.
     const result = createCapabilityExecutionMessage({
-      callId: runtime.toolCallId,
+      callId,
       execution: input,
       result: { status: execution.status, delivery: execution.delivery,
         ...(execution.stopReason && { stopReason: execution.stopReason }),
@@ -92,22 +89,18 @@ export function createExecuteSelectedWorkTool(options: CapabilityExecutionOption
         ...(execution.initialInputTokens !== undefined
           ? { capabilityInitialInputTokens: execution.initialInputTokens } : {}) },
     });
-    const evidence = evidenceMessages(input, readThreadId(runtime.config), execution);
+    const evidence = evidenceMessages(input, readThreadId(config), execution);
     const sessionToolAuthorizations = { generation: registry.authorizationGeneration, records: execution.toolAuthorizations };
     const reviewUpdate = {
       sessionToolAuthorizations,
       ...(execution.rejectedActionKeys.length && { runRejectedActionKeys: execution.rejectedActionKeys }),
     };
-    if (state.parallel) return parallelReturn(state, result, runtime.config, reviewUpdate, evidence);
+    if (state.parallel) return parallelReturn(state, result, config, reviewUpdate, evidence);
     return new Command({ goto: 'delegationBoundary', update: {
       runPendingDelegation: null,
       messages: [result, ...evidence],
       runIterationCount: state.runIterationCount + 1,
       ...reviewUpdate,
     } });
-  }, {
-    name: DELEGATE_CAPABILITY_TOOL_NAME,
-    schema: delegateCapabilitySchema, verboseParsingErrors: true,
-    description: 'Execute the work selected by Supervisor.',
-  });
+  };
 }

@@ -323,10 +323,12 @@ test('fresh Supervisor entry sees complete prior controls, but boundary and Work
   assert.notEqual(secondOutput.runId, firstOutput.runId);
   assert.equal(readDelegationDeliveries(secondOutput.messages).length, 2);
   const executions = readCapabilityExecutions(secondOutput.messages);
-  assert.equal(new Set(executions.map(record => record.call.id)).size, 2, 'reused provider IDs remain distinct across runs');
+  assert.deepEqual(executions.map(record => record.call.id), ['plan-call:execute', 'plan-call:execute']);
+  assert.notEqual(executions[0].execution.delegationId, executions[1].execution.delegationId);
+  assert.notEqual(executions[0].messageId, executions[1].messageId);
   const entryResults = secondOutput.messages.filter((message): message is ToolMessage => ToolMessage.isInstance(message) && message.name === 'plan_request');
-  assert.equal(entryResults.length, 2);
-  assert.equal(new Set(entryResults.map(message => message.tool_call_id)).size, 2);
+  assert.deepEqual(entryResults.map(message => message.tool_call_id), ['entry-call', 'entry-call']);
+  assert.notEqual(entryResults[0].id, entryResults[1].id);
   assert.ok(second.supervisor.inputs[0].some((message) => message.text === 'Inspection complete.'));
   const previousWork = (messages: BaseMessage[]) =>
     queryAgentMessages(messages).supervisor(firstOutput.runId).select().messages;
@@ -337,7 +339,7 @@ test('fresh Supervisor entry sees complete prior controls, but boundary and Work
   assert.deepEqual(entry.filter(ToolMessage.isInstance).map(m => m.name),
     ['update_plan', 'delegate_capability', 'update_plan']);
   for (const saved of prior.filter(ToolMessage.isInstance)) {
-    const visible = entry.find(m => ToolMessage.isInstance(m) && m.tool_call_id === saved.tool_call_id);
+    const visible = entry.find(m => m.id === saved.id);
     assert.ok(ToolMessage.isInstance(visible));
     assert.ok(!('goal' in JSON.parse(saved.text)));
     assert.deepEqual(JSON.parse(visible.text), JSON.parse(saved.text));
@@ -345,9 +347,10 @@ test('fresh Supervisor entry sees complete prior controls, but boundary and Work
   assert.deepEqual(previousWork(boundary), []);
   assert.deepEqual(previousWork(second.executor.inputs[0]), []);
   assertPriorWorkerEvidence(second.executor.inputs[0], firstOutput.messages);
-  assert.deepEqual(readCapabilityExecutions(boundary).map(e => e.call.id), [executions[1].call.id]);
+  assert.deepEqual(readCapabilityExecutions(boundary).map(e => e.messageId), [executions[1].messageId]);
   const reviews = secondOutput.messages.filter(ToolMessage.isInstance).filter(m => m.name === 'update_plan');
-  assert.equal(new Set(reviews.map(m => m.tool_call_id)).size, 4, 'hidden control IDs remain reserved');
+  assert.deepEqual(reviews.map(m => m.tool_call_id), ['plan-call', 'review-call', 'plan-call', 'review-call']);
+  assert.equal(new Set(reviews.map(m => m.id)).size, 4);
   assert.ok(firstOutput.workQueue && secondOutput.workQueue);
   assert.notEqual(secondOutput.workQueue.items[0].id, firstOutput.workQueue.items[0].id);
 });
@@ -1254,8 +1257,7 @@ test('restart preserves the separate Entry goal and original user history for Su
   const old = { id: 'old-1', capability: 'general', objective: 'Check earlier references.', status: 'pending' as const };
   const answer = new ScriptedModel([call('plan_request', { goal }, 'entry-call')]);
   const supervisor = new ScriptedModel([
-    // This provider reuses the current Entry ID. Hiding it from the model
-    // must not free it for use by a new Supervisor call in canonical history.
+    // The new edit can reuse the hidden Entry call ID without changing its receipt.
     [call('update_plan', { remove: [old.id], add: [task] }, 'entry-call'),
       call('delegate_capability', { item: 0 }, 'entry-call:execute')],
     [call('update_plan', { complete: [0] }, 'review-call'),
@@ -1327,7 +1329,7 @@ test('restart preserves the separate Entry goal and original user history for Su
   const planCall = supervisor.modelTurns[1].flatMap(message => AIMessage.isInstance(message) ? message.tool_calls ?? [] : [])
     .find(call => call.name === 'update_plan');
   assert.ok(planCall?.id);
-  assert.notEqual(planCall.id, confirmation.tool_call_id);
+  assert.equal(planCall.id, confirmation.tool_call_id);
   assert.ok(supervisor.modelTurns[1].some(message => ToolMessage.isInstance(message) && message.name === 'update_plan'
     && message.tool_call_id === planCall.id));
 });
@@ -1402,7 +1404,7 @@ test('Entry continue can revise the adopted plan and accept its earlier evidence
 });
 
 
-test('Entry retries a failed tool with the same provider call ID using full native ToolNode state', async () => {
+test('Entry reuses a failed call ID for a fresh handoff without repeating execution', async () => {
   const { config, supervisor, executor } = setup();
   const entry = new ScriptedModel([
     call('continue', {}, 'reused-call'),
@@ -1413,11 +1415,14 @@ test('Entry retries a failed tool with the same provider call ID using full nati
     { configurable: { thread_id: 'entry-retry', registry } },
   );
   assert.equal(entry.inputs.length, 2);
-  assert.ok(entry.inputs[1].some(m => ToolMessage.isInstance(m) && m.name === 'continue' && m.status === 'error'));
+  const feedback = entry.inputs[1].at(-1);
+  assert.ok(ToolMessage.isInstance(feedback) && feedback.name === 'continue' && feedback.status === 'error');
   const results = output.messages.filter((m): m is ToolMessage => ToolMessage.isInstance(m) && ['continue', 'plan_request'].includes(m.name!));
   // Only the handoff pair is committed from Entry to Root; the failed call is local exploration.
   assert.equal(results.length, 1);
-  assert.notEqual(results[0].tool_call_id, (entry.inputs[1].at(-1) as ToolMessage).tool_call_id);
+  assert.equal(feedback.tool_call_id, 'reused-call');
+  assert.equal(results[0].tool_call_id, feedback.tool_call_id);
+  assert.notEqual(results[0].id, feedback.id);
   assert.equal(executor.inputs.length, 1);
   assert.equal(supervisor.inputs.length, 2);
 });
@@ -1624,7 +1629,7 @@ test('a delivered Once stays pending across a completed side request and Root co
   assert.equal(resumed.messages.at(-1)?.text, revision);
 });
 
-test('Root compaction reserves the earlier dispatch ID and keeps same-run Evidence native', async () => {
+test('Root compaction allows the same dispatch call ID and keeps same-run Evidence native', async () => {
   const inspection = privateInspection();
   const others = [2, 3, 4, 5, 6];
   const act = new ScriptedModel([
@@ -1653,8 +1658,10 @@ test('Root compaction reserves the earlier dispatch ID and keeps same-run Eviden
   assert.equal(observe.inputs.length, 1);
   const first = readCapabilityExecutions(act.modelTurns[2])[0];
   const last = readCapabilityExecutions(output.messages).at(-1)!;
-  assert.notEqual(first.call.id, last.call.id);
-  assert.equal(readCapabilityExecutions(output.messages)[0].call.id, first.call.id);
+  assert.equal(first.call.id, 'repeat');
+  assert.equal(last.call.id, first.call.id);
+  assert.notEqual(last.messageId, first.messageId);
+  assert.equal(readCapabilityExecutions(output.messages)[0].messageId, first.messageId);
   const lastInput = act.modelTurns.at(-1)!;
   assert.ok(!act.lookupBindings.includes(true));
   assertSupervisorInspection(lastInput, inspection);

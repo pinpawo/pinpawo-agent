@@ -6,8 +6,10 @@ import { previousSupervisorWork, staleSupervisorMessageIds } from './messageView
 import { buildRunStateReset, type OrchestratorStateType } from './state';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { AIMessage, HumanMessage, ToolMessage } from '@langchain/core/messages';
-import type { BaseMessage } from '@langchain/core/messages';
+import {
+  AIMessage, HumanMessage, ToolMessage, mapChatMessagesToStoredMessages, mapStoredMessagesToChatMessages, type BaseMessage,
+} from '@langchain/core/messages';
+import { messagesStateReducer } from '@langchain/langgraph';
 import type { BaseChatModel } from '@langchain/core/language_models/chat_models';
 import type { RunnableConfig } from '@langchain/core/runnables';
 import {
@@ -84,6 +86,54 @@ test('old execution enters the summary while private work and Entry routing stay
   assert.ok(!summarized.includes('private supervisor context'));
   assert.ok(summarized.includes('old request'));
   assert.doesNotMatch(summarized, /entry routing|plan_request/);
+});
+
+test('compaction and reload preserve separate receipts for identical same-run requests', async () => {
+  const attempts = ['first', 'second'].map(delegationId => {
+    const scope = { runId: 'run', delegationId, lane: 'capability:general' as const };
+    return createCapabilityExecutionMessage({
+      callId: 'shared', metadata: { runId: scope.runId, delegationId },
+      execution: { workItemId: 'item', delegationId, capability: 'general', task: 'Inspect',
+        briefing: 'Execute the confirmed task.' },
+      result: { status: 'returned', delivery: { task: 'Inspect', text: delegationId, scope } },
+    });
+  });
+  const history = messagesStateReducer([], attempts.flatMap(receipt => [executionCall('shared', 'item'), receipt]));
+  const ids = (messages: BaseMessage[]) => readCapabilityExecutionPairs(messages)
+    .map(({ callMessage, resultMessage }) => [callMessage.id, resultMessage.id]);
+  const expected = [[history[0].id, attempts[0].id], [history[2].id, attempts[1].id]];
+  assert.deepEqual(ids(history), expected);
+  const compacted = await compactOrchestratorMessages({
+    messages: history, options: { currentRunId: 'run', keepMessages: 1 },
+    model: fakeSummaryModel(JSON.stringify({ summary: 'Earlier inspection',
+      references: [{ source: 'D1', purpose: 'Original findings' }] })),
+  });
+  assert.ok(compacted.compacted);
+  const saved = messagesStateReducer(history, compacted.messages);
+  const reloaded = mapStoredMessagesToChatMessages(JSON.parse(JSON.stringify(mapChatMessagesToStoredMessages(saved))));
+  for (const messages of [saved, reloaded]) {
+    assert.deepEqual(ids(messages), expected);
+    assert.deepEqual(ids(modelContextMessages(messages)), expected.slice(1));
+    const summary = messages.find(isContextCompactionMessage)!;
+    assert.deepEqual(getAgentMessageMetadata(summary).deliveryReferences,
+      [{ message_id: attempts[0].id, purpose: 'Original findings' }]);
+  }
+});
+
+test('excluding private messages from a summary cannot create a new delegation pair', async () => {
+  const privateNote = setAgentMessageMetadata(new AIMessage('private'), { lane: 'supervisor', runId: 'run' });
+  const history = [executionCall('shared', 'item'), privateNote,
+    executionResult('shared', 'item', 'Unpaired result'), new HumanMessage('latest')];
+  assert.deepEqual(readCapabilityExecutionPairs(history), []);
+  const compacted = await compactOrchestratorMessages({
+    messages: history, options: { keepMessages: 1 },
+    model: fakeSummaryModel(JSON.stringify({ summary: 'Inspection',
+      references: [{ source: 'D1', purpose: 'Unverified' }] })),
+  });
+  const summary = compacted.messages.find(isContextCompactionMessage)!;
+  assert.ok(summary);
+  assert.equal(getAgentMessageMetadata(summary).deliveryReferences, undefined);
+  assert.deepEqual(readCapabilityExecutionPairs(compacted.messages), []);
 });
 
 test('declared references follow ordinary compaction of completed execution groups', async () => {

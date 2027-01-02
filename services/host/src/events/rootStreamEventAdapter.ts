@@ -21,6 +21,7 @@ export type RootGraphChunk =
 
 type RootStreamObserver = {
   requestId: string;
+  onGraphStarted?: () => void;
   isCurrent: () => boolean;
   emitEvent: (event: AgentRuntimeEvent) => void;
   projectToolEvent?: (payload: StreamToolsPayload) => AgentOperationEvent | void;
@@ -143,8 +144,9 @@ export async function consumeRootStream(
   let sequence = 0;
   for await (const [namespace, mode, data] of chunks) {
     sequence++;
-    // Drain even after cancellation so the graph can settle before cleanup.
-    if (!observer.isCurrent()) continue;
+    // While draining a cancelled stream, still recognize its first Root state.
+    const current = observer.isCurrent();
+    if (!current && (namespace.length || mode !== 'values')) continue;
     if (mode === 'tools') {
       if (isWorkerNamespace(namespace) && namespace[2]?.startsWith('tools:')
         && !(data.event === 'on_tool_error' && data.error != null && isGraphInterrupt(data.error))) {
@@ -173,7 +175,9 @@ export async function consumeRootStream(
     }
     if (mode === 'values') {
       if (namespace.length || Array.isArray(payload.__interrupt__)) continue;
+      if (!runId && typeof payload.runId === 'string' && payload.runId) observer.onGraphStarted?.();
       runId = payload.runId;
+      if (!current) continue;
       if (!initialized) {
         // On resume, the existing delegation is already visible and only needs settlement.
         const last = readNodeMessages(payload).at(-1);

@@ -29,6 +29,11 @@ function createAbortError(message: string) {
 export class ThreadInvocationCoordinator {
   private readonly activeByThreadId = new Map<string, ThreadInvocationRecord>();
 
+  /** Admission is closed. Keep the Host alive through each turn's cleanup. */
+  async waitForSettlement(): Promise<void> {
+    await Promise.all(Array.from(this.activeByThreadId.values(), record => record.settled));
+  }
+
   enqueue(params: {
     threadId: string;
     requestId: string;

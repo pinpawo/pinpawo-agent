@@ -95,8 +95,15 @@ checklist and actual deliveries, change the work, or delegate again. On the same
 work item, the new Worker inherits [published note batches](run-scoped-supervisor-session.md#worker-work-item-context).
 A new delegation starts with fresh Toolkit state and a new model-call budget.
 If a tool returned a receipt but the Worker stopped before publishing it to
-Root, retrying can repeat the write. Disconnection or shutdown alone does not express a
-user decision and may leave a genuine review pending.
+Root, retrying can repeat the write.
+
+When a disconnect or Host shutdown cancels execution, the Host waits for the
+stream to exit and checks for a pending review. A pending form stays available
+for the next client. If the check fails, the Host reports a settlement failure.
+With no pending review, the Host reuses `endRun` only if the invocation still
+owns the thread and its stream produced Root state with a run ID. Admission
+alone cannot authorize closing a previous turn. See the
+[Host cancellation rules](../host/module-boundaries.md#主动停止与异常收尾).
 
 If the process exits before cleanup, a fresh input can encounter unfinished
 delegations. With no pending review, Root uses the same state update to commit

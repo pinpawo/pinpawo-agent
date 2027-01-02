@@ -79,7 +79,7 @@ export type ServerHandlers = {
     res: ServerResponse,
     authToken: string,
   ) => boolean;
-  close: () => void;
+  close: () => Promise<void>;
 };
 
 export type ServerHandlerOptions = {
@@ -864,7 +864,7 @@ export function createChatHostHandlers(
       }
     },
     interruptRun: (requestId: string) => inflightRequests.interruptById(requestId) !== null,
-    close: () => { sessionCommands.close(); chatHandler.close(); inflightRequests.close(); },
+    close: () => { sessionCommands.close(); return chatHandler.close(); },
     handleHttpRequest: (req, res, authToken) => handleLocalHttpRequest(req, res, {
       authToken, artifactStore: initialDeps.artifactStore,
     }),

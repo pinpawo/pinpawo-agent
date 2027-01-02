@@ -12,8 +12,15 @@ export function startLocalStdioServer(
 ) {
   const handlers = createChatHostHandlers(createChatHostDepsStore(deps));
   const transport = attachHostStdioTransport(handlers.peerHandlers, options);
+  let closing: Promise<void> | undefined;
+  const closeHandlers = () => closing ??= handlers.close();
   return {
     ...transport,
-    closed: transport.closed.finally(handlers.close),
+    // Shutdown aborts work resumed after review. EOF only disconnects the peer.
+    close: () => {
+      void closeHandlers();
+      transport.close();
+    },
+    closed: transport.closed.finally(closeHandlers),
   };
 }

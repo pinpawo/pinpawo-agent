@@ -200,7 +200,7 @@ Host 的完整组装类型留在组合入口，业务模块不反向依赖它。
 |---|---|
 | stream() | 为新输入或已验证的审批回复启动一次原生流 |
 | readThreadState() | 投影主消息、用量、待审批表单和清单 |
-| endRun() | 用户主动停止时结束本轮，返回更新后的清单 |
+| endRun() | 结束明确停止的轮次，或收尾因断连、关机而取消且没有待审批的本轮执行，返回更新后的清单 |
 | settleAbortedRun() | 异常中止后只读确认是否仍有待审批项 |
 | updateState() | 保留压缩等显式更新入口 |
 | getRawState() | 保持内部方法，供读取和异常收尾使用 |
@@ -232,10 +232,14 @@ Host 以 `{ interruptId, value }` 接收当前表单的回复。会话和表单�
   调用 Root 的 `endRun`。等待审批时，针对当前表单的 Stop 同样结束本轮。Host 发布收尾后的清单
   和 `run.interrupted`。审批刚被接受但尚未执行时，先核对表单 ID 再结束。
   表单进入等待时，Host 先释放运行请求再刷新会话摘要。迟到的停止请求只能重新展示当前表单。
-- 断线或关机等异常中止未表达用户的审批决定。此时 `settleAbortedRun` 只读当前
-  中断。仍待审批时返回 `PendingInterrupt`，沿 `interrupt.requested` 通知。
-  没有待审批项时返回 `null`。
-- 收尾不继承已中止的 signal。后继执行等待前一轮收尾，收尾抛错走失败路径。
+- 普通断连（包括 stdio 输入结束）只取消由该连接持有的请求。Host 已受理的审批回复可以继续执行。
+  Host 有序关闭时停止接收新请求，取消在途执行并等待收尾。
+- `run.started` 表示 Host 已受理请求。只有本次流首次返回带 `runId` 的 Root
+  状态，才能确认图已启动。加载上下文、读取历史或准备附件时取消，不清退上一轮。
+- 断连或关机导致取消时，等原流退出后用 `settleAbortedRun` 只读检查真实审批。
+  有审批则保留表单并发送 `interrupt.requested`。确认无审批且本次图已启动，
+  请求仍持有该线程时，复用 `endRun`。断线不会代替用户撤销审批。
+- 收尾不继承已中止的 signal。后继执行等待前一轮收尾。读取审批或收尾失败时报告失败。
 
 详见[中断设计](../agent-runtime/interrupt.md)。
 
@@ -251,7 +255,7 @@ Host 以 `{ interruptId, value }` 接收当前表单的回复。会话和表单�
 | 关注面 | 当前状态与目标 |
 |---|---|
 | interrupt 解码 | readThreadState 已调用 pet-agent 的 readPendingInterrupt；继续由 Runtime 拥有 |
-| 执行取消 | 主动停止使用 endRun，异常中止用 settleAbortedRun 读取真实审批 |
+| 执行取消 | 主动停止使用 endRun。断连或关机取消已启动的图时，先读取真实审批，确认无需等待后再使用 endRun |
 | 审批身份 | 只有与当前待审表单 ID 一致的请求能提交决定。Host 不从 next 或 tasks 推断可恢复性 |
 | messages/currentPlan 与界面事件 | Host 仍需快照/事件投影，不因 interrupt 解码迁移而全部删除 |
 | checkpoint 读写协议 | LangGraph BaseCheckpointSaver |

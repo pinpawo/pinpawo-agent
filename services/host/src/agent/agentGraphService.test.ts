@@ -236,6 +236,7 @@ test('reading an aborted run leaves scheduled work untouched and reports no synt
   assert.ok(before.tasks.length);
 
   input.input.signal = AbortSignal.abort();
+  await assert.rejects(service.stream(input), { name: 'AbortError' });
   assert.equal(await service.settleAbortedRun(input), null);
 
   // The committed task is still there to continue, and no model ran.

@@ -9,11 +9,12 @@ import {
   type AgentRuntimeEvent,
   type AgentSession,
 } from '../../../packages/agent-session/src/index';
+import { modelContextMessages } from '../../../packages/pet-agent/src/agent/messages';
 import { compactOrchestratorMessages } from '../../../packages/pet-agent/src/agent/orchestrator/contextCompaction';
-import { assignToolCallIds } from '../../../packages/pet-agent/src/agent/orchestrator/modelInvocation';
+import { prepareModelResponse } from '../../../packages/pet-agent/src/agent/orchestrator/modelInvocation';
 import { reconcileCompletionSnapshot } from '../../../services/tui/src/session/completionSnapshot';
 
-test('compacted history can reuse a call id without settling retained TUI history', async () => {
+test('reusing a call ID after the old pair leaves the model view preserves retained TUI history', async () => {
   const oldCall = new AIMessage({
     id: 'old-call', content: '',
     tool_calls: [{ id: 'c', name: 'lookup', args: {} }],
@@ -26,11 +27,14 @@ test('compacted history can reuse a call id without settling retained TUI histor
     options: { keepMessages: 1 },
   });
   assert.ok(compacted.compacted);
-  assert.ok(!compacted.messages.includes(oldCall));
-  const response = assignToolCallIds(new AIMessage({
+  // The archived copy remains in Root. Exercise a caller with only the active model view.
+  const visible = modelContextMessages(compacted.messages);
+  assert.ok(compacted.messages.some(m => m.id === oldCall.id));
+  assert.ok(!visible.some(m => m.id === oldCall.id));
+  const response = prepareModelResponse(new AIMessage({
     id: 'new-call', content: '',
     tool_calls: [{ id: 'c', name: 'lookup', args: {} }],
-  }), compacted.messages);
+  }), visible);
   assert.equal(response.tool_calls?.[0]?.id, 'c');
 
   const oldEntry: AgentMessageEntry = {
